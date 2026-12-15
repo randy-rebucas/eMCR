@@ -13,7 +13,7 @@ import { clinicHour, clinicTodayYmd, clinicYmd, formatDate, formatMoney, formatT
 import { appointmentStart, isUpcoming } from '@/lib/appointments';
 import { doseStatus, DoseStatus, formatSlot, loadSchedule, ProfileSchedule, setDoseTaken, toMinutes } from '@/lib/medicineReminders';
 import { colors, radius, spacing } from '@/lib/theme';
-import { IconName } from '@/components/ui';
+import { IconName, RefreshErrorBanner } from '@/components/ui';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { SectionError } from '@/components/StateView';
 import { AppHeader, softShadow } from '@/components/AppHeader';
@@ -96,11 +96,14 @@ export default function HomeScreen() {
   const resultsFailed = !!results.error && !results.data;
   const balanceFailed = !!invoices.error && !invoices.data;
   // Offline banner: any section showing a saved copy, dated by the oldest copy on screen.
-  const offlineLoads = [appointments, account, results, invoices].filter((l) => l.offline);
+  const loads = [appointments, account, results, invoices];
+  const offlineLoads = loads.filter((l) => l.offline);
   const offlineSince = offlineLoads.reduce<number | null>(
     (oldest, l) => (l.updatedAt !== null && (oldest === null || l.updatedAt < oldest) ? l.updatedAt : oldest),
     null
   );
+  // Any other failed refresh of a section that still shows its last copy.
+  const refreshError = loads.find((l) => l.error && l.data && !l.offline)?.error;
 
   // Today's doses come from the reminders saved on this phone (no server call). Re-read whenever
   // Home comes back into view: the Medicines screen changes them.
@@ -144,7 +147,8 @@ export default function HomeScreen() {
         </SafeAreaView>
 
         <View style={styles.body}>
-          <OfflineBanner offline={offlineLoads.length > 0} updatedAt={offlineSince} />
+          <OfflineBanner offline={offlineLoads[0]?.offline ?? false} updatedAt={offlineSince} />
+          <RefreshErrorBanner error={refreshError} show={!offlineLoads.length} />
 
           {/* The day, over a photo of a routine check-up. */}
           <ScrimPhoto source={photos.checkup} style={styles.band} top={0.3} bottom={0.95}>

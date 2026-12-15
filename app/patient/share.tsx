@@ -1,4 +1,4 @@
-import { useEffect, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   ActivityIndicator,
   Alert,
@@ -14,7 +14,7 @@ import {
 } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
-import { ApiError, errorMessage } from '@/lib/api';
+import { errorMessage, isNetworkError } from '@/lib/api';
 import { useApiData } from '@/lib/useApiData';
 import { useProfile } from '@/lib/profile';
 import { formatDateTime } from '@/lib/format';
@@ -44,12 +44,14 @@ export default function ShareScreen() {
   const t = useT();
   const bottomPad = useBottomPadding();
   const { viewing } = useProfile();
-  const { data, setData, loading, refreshing, error, refresh } = useApiData<ShareLinkList>(SHARE_LINKS_PATH, {
+  const { data, setData, loading, refreshing, error, refresh, poll } = useApiData<ShareLinkList>(SHARE_LINKS_PATH, {
     refreshOn: ['profile', 'family'],
   });
   const [duration, setDuration] = useState<ShareLinkDuration>('7d');
   const [label, setLabel] = useState('');
   const [creating, setCreating] = useState(false);
+  // Guards a second tap before `creating` re-renders.
+  const creatingRef = useRef(false);
   const [createError, setCreateError] = useState<string | null>(null);
   const [revoking, setRevoking] = useState<string | null>(null);
   /** The link made on this screen: its URL can't be fetched again, so keep it to share again. */
@@ -83,6 +85,8 @@ export default function ShareScreen() {
   }
 
   async function create() {
+    if (creatingRef.current) return;
+    creatingRef.current = true;
     setCreating(true);
     setCreateError(null);
     try {
@@ -93,9 +97,13 @@ export default function ShareScreen() {
       await share(result.url, result.link);
     } catch (err) {
       setCreateError(
-        err instanceof ApiError && err.code === 'SHARE_LINK_LIMIT' ? err.message : errorMessage(err, t('share.createFailed'))
+        // The link may have been made though the answer was lost, and its address can't be fetched
+        // again: say so, and reload the list so it can be found there and revoked.
+        isNetworkError(err) ? t('share.createUnsure') : errorMessage(err, t('share.createFailed'))
       );
+      if (isNetworkError(err)) poll();
     } finally {
+      creatingRef.current = false;
       setCreating(false);
     }
   }

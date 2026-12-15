@@ -156,7 +156,7 @@ export default function FamilyScreen() {
 
   /** The signed-in record shows with no profile header; any other member is switched to. */
   function choose(member: FamilyMember) {
-    switchTo(member.id === auth.patient?.id ? null : member);
+    switchTo(member.id === auth.recordId ? null : member);
   }
 
   return (

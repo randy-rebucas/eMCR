@@ -133,7 +133,7 @@ export default function AppointmentsScreen() {
       ...rest.map((a) => ({ kind: 'appt' as const, key: a._id, a })),
     ];
   }, [segment, upcoming, history, t]);
-  const cached = list.offline || list.stale;
+  const cached = !!list.offline || list.stale;
 
   const header = (
     <SafeAreaView edges={['top']}>

@@ -1,6 +1,9 @@
 import { useCallback, useEffect } from 'react';
+import { Alert } from 'react-native';
 import { router } from 'expo-router';
 import { emitRefresh } from '@/lib/events';
+import { t } from '@/lib/i18n';
+import { whenLaunchSplashHidden } from '@/lib/launchSplash';
 import { Notifications as MaybeNotifications } from '@/lib/notifications';
 import { useMedicineReminderSync } from '@/lib/medicineReminders';
 import { routeForNotification } from '@/lib/push';
@@ -75,8 +78,8 @@ function Catcher({ Notifications }: { Notifications: NotificationsModule }) {
 
 function Responder({ Notifications }: { Notifications: NotificationsModule }) {
   const lastResponse = Notifications.useLastNotificationResponse();
-  const { viewing, switchToId } = useProfile();
-  const { patient } = useAuth();
+  const { switchToId } = useProfile();
+  const { patient, guardianOnly } = useAuth();
 
   // Local medicine reminders follow prescription changes even when their screen isn't open, for
   // every profile that has reminders (not only the one on screen).
@@ -90,21 +93,41 @@ function Responder({ Notifications }: { Notifications: NotificationsModule }) {
 
       const data = tap.data;
       const route = routeForNotification(data);
-      // A push about a family member (`data.profileId`) opens their profile first. The screens
-      // remount for that person, so there's nothing to refresh here. Activation belongs to the
-      // account, not to one person, so an activation reminder never switches profile.
-      const profileId =
-        typeof data?.profileId === 'string' && route.href !== ACTIVATE_HREF ? data.profileId : null;
-      if (profileId && profileId !== viewing?.id) {
-        switchToId(profileId, route.href ?? undefined).then((switched) => {
-          if (!switched && route.href) router.push(route.href);
-        });
+      const openHere = () => {
+        emitRefresh(...route.topics);
+        if (route.href) router.push(route.href as never);
+      };
+      // Whose records this is about: `data.profileId`, else (older servers) the signed-in person's
+      // own. Activation belongs to the account, not to one person, so it never switches profile;
+      // nor does a notification without a screen, or one that names nobody to an account that has
+      // no record of its own.
+      const profileId = typeof data?.profileId === 'string' && data.profileId ? data.profileId : null;
+      if (route.href === ACTIVATE_HREF || (!profileId && (!route.href || guardianOnly))) {
+        openHere();
         return;
       }
-      emitRefresh(...route.topics);
-      if (route.href) router.push(route.href);
+      // Their profile opens first; the screens remount for them, so there's nothing to refresh.
+      // When it can't, nothing opens: the same screen under someone else's profile would show the
+      // wrong person's records (or have the wrong person's dose marked as taken).
+      const openTheirs = () => {
+        switchToId(profileId, route.href ?? undefined).then((result) => {
+          if (result === 'here') openHere();
+          if (result !== 'unknown' && result !== 'unavailable') return;
+          whenLaunchSplashHidden().then(() =>
+            Alert.alert(
+              t('notifications.cantOpen.title'),
+              t(result === 'unknown' ? 'notifications.cantOpen.unknown' : 'notifications.cantOpen.unavailable'),
+              [
+                { text: t('common.cancel'), style: 'cancel' },
+                { text: t('common.tryAgainTitle'), onPress: openTheirs },
+              ]
+            )
+          );
+        });
+      };
+      openTheirs();
     },
-    [Notifications, viewing?.id, switchToId]
+    [Notifications, guardianOnly, switchToId]
   );
 
   // Declared before the lastResponse effect, so a tap kept from before sign-in is opened (and

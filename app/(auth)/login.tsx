@@ -1,10 +1,11 @@
 import { useRef, useState } from 'react';
-import { Modal, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { Ionicons } from '@expo/vector-icons';
 import { Redirect, router } from 'expo-router';
 import { useAuth } from '@/lib/auth';
 import { colors, radius, spacing } from '@/lib/theme';
 import { photos } from '@/components/Photo';
+import { LockableModal } from '@/components/LockableModal';
 import { Banner, Button, IconName } from '@/components/ui';
 import {
   AuthBand,
@@ -285,9 +286,9 @@ export default function LoginScreen() {
         <TextLink title={t('auth.requestAccess')} onPress={() => router.push('/request-access')} disabled={submitting} />
       </View>
 
-      <Modal visible={scanning} animationType="slide" onRequestClose={() => setScanning(false)}>
+      <LockableModal visible={scanning} animationType="slide" onRequestClose={() => setScanning(false)}>
         <QrScanner onScanned={handleQrScanned} onCancel={() => setScanning(false)} />
-      </Modal>
+      </LockableModal>
     </AuthScreen>
   );
 }

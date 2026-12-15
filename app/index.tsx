@@ -1,12 +1,10 @@
 import { useEffect, useState } from 'react';
 import { Redirect } from 'expo-router';
 import { useAuth } from '@/lib/auth';
-import { getCredentialStep, getEmcrAccount, setCredentialStep } from '@/lib/emcr';
+import { reportPasswordChangeRequired } from '@/lib/api';
+import { getCredentialStep, getEmcrAccount } from '@/lib/emcr';
 import { getWelcomeSeen } from '@/lib/storage';
 import { LoadingView } from '@/components/ui';
-
-/** Launch check of the account: short, so a dead connection doesn't hold the app on a spinner. */
-const ACCOUNT_CHECK_TIMEOUT_MS = 6000;
 
 /**
  * Root routing: signed in → patient tabs (or first /create-password while the clinic's temporary
@@ -15,8 +13,6 @@ const ACCOUNT_CHECK_TIMEOUT_MS = 6000;
 export default function Index() {
   const { signedIn, loading } = useAuth();
   const [welcomeSeen, setWelcomeSeen] = useState<boolean | null>(null);
-  /** null while checking the account; true = a password change is owed. */
-  const [owesPassword, setOwesPassword] = useState<boolean | null>(() => (getCredentialStep() ? true : null));
 
   useEffect(() => {
     getWelcomeSeen()
@@ -25,34 +21,20 @@ export default function Index() {
   }, []);
 
   // Opened on a stored session: an account still on the clinic's temporary password must choose
-  // its own first. Offline or an error: fail open (the server still refuses data until then, and
-  // the api layer opens /create-password when it does).
+  // its own first. Asked behind the first screen, so a weak signal doesn't hold the launch; the
+  // root layout then opens /create-password. Offline or an error: fail open (the server still
+  // refuses data until then, and the api layer opens /create-password when it does).
   useEffect(() => {
-    if (!signedIn || owesPassword !== null) return;
-    if (getCredentialStep()) {
-      setOwesPassword(true);
-      return;
-    }
-    let cancelled = false;
-    getEmcrAccount({ timeoutMs: ACCOUNT_CHECK_TIMEOUT_MS })
+    if (!signedIn || getCredentialStep()) return;
+    getEmcrAccount()
       .then((account) => {
-        if (cancelled) return;
-        if (account?.mustChangePassword && !getCredentialStep()) setCredentialStep({ mode: 'temp' }, { forSignIn: false });
-        setOwesPassword(!!getCredentialStep());
+        if (account?.mustChangePassword) reportPasswordChangeRequired();
       })
-      .catch(() => {
-        if (!cancelled) setOwesPassword(!!getCredentialStep());
-      });
-    return () => {
-      cancelled = true;
-    };
-  }, [signedIn, owesPassword]);
+      .catch(() => {});
+  }, [signedIn]);
 
   if (loading) return <LoadingView />;
-  if (signedIn) {
-    if (owesPassword === null) return <LoadingView />;
-    return <Redirect href={owesPassword ? '/create-password' : '/patient/home'} />;
-  }
+  if (signedIn) return <Redirect href={getCredentialStep() ? '/create-password' : '/patient/home'} />;
   if (welcomeSeen === null) return <LoadingView />;
   return <Redirect href={welcomeSeen ? '/login' : '/welcome'} />;
 }

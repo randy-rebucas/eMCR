@@ -17,8 +17,8 @@ import { PatientDocument } from './types';
  * Patient documents are fetched with the Bearer header into the app's cache and
  * handed to the OS share/open sheet. The URL is never given to a browser (it
  * wouldn't send the token). Files are PHI and are stored unencrypted while open, so each file is
- * deleted as soon as the share/open sheet is done with it, and the folder is emptied before every
- * download, on sign-out and when App Lock locks the app.
+ * deleted as soon as the share/open sheet is done with it, and the folder is emptied at launch,
+ * before every download, on sign-out and when App Lock locks the app.
  */
 function cacheDir(): Directory {
   return new Directory(Paths.cache, 'patient-documents');
@@ -49,11 +49,41 @@ function statusOf(error: unknown): number | null {
   return match ? Number(match[1]) : null;
 }
 
-async function download(url: string, target: File, token: string): Promise<File> {
-  return File.downloadFileAsync(url, target, {
-    headers: authHeaders(token),
-    idempotent: true,
+/**
+ * Give up on a download when nothing has arrived for this long. Not a limit on the whole download:
+ * a large file on a slow connection may take as long as it keeps coming. Generous, since the server
+ * may first have to make the PDF or fetch the stored file.
+ */
+const STALL_TIMEOUT_MS = 45_000;
+
+async function download(url: string, target: File, token?: string): Promise<File> {
+  const controller = new AbortController();
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  let giveUp: (error: Error) => void = () => {};
+  const stalled = new Promise<never>((_, reject) => {
+    giveUp = reject;
   });
+  const arm = () => {
+    clearTimeout(timer);
+    timer = setTimeout(() => {
+      giveUp(new ApiError(t('common.network'), 0, 'NETWORK'));
+      controller.abort();
+    }, STALL_TIMEOUT_MS);
+  };
+  arm();
+  try {
+    return await Promise.race([
+      File.downloadFileAsync(url, target, {
+        ...(token ? { headers: authHeaders(token) } : {}),
+        idempotent: true,
+        signal: controller.signal,
+        onProgress: arm,
+      }),
+      stalled,
+    ]);
+  } finally {
+    clearTimeout(timer);
+  }
 }
 
 export async function openDocument(doc: PatientDocument): Promise<void> {
@@ -96,7 +126,7 @@ export async function openPdfLink(url: string, fileName: string, title: string):
   const target = new File(dir, `${fileName.replace(/[^\w.\- ]+/g, '_').slice(0, 80)}.pdf`);
   let file: File;
   try {
-    file = await File.downloadFileAsync(url, target, { idempotent: true });
+    file = await download(url, target);
   } catch (error) {
     throw toApiError(error);
   }
@@ -112,7 +142,7 @@ async function share(file: File, type: { mimeType?: string; UTI?: string }, titl
   } finally {
     // iOS resolves once the sheet has closed and any copy is made, so the file can go now. Android
     // can resolve while the viewer app is still reading it through the content URI, so leave it:
-    // the folder is emptied before the next download, on sign-out and when App Lock locks.
+    // the folder is emptied at the next launch or download, on sign-out and when App Lock locks.
     if (Platform.OS === 'ios') deleteQuietly(file);
   }
 }
@@ -126,6 +156,7 @@ function deleteQuietly(file: File): void {
 }
 
 function toApiError(error: unknown): ApiError {
+  if (error instanceof ApiError) return error;
   const status = statusOf(error);
   if (status === 402) {
     reportActivationRequired();

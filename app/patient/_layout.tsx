@@ -33,10 +33,10 @@ export default function PatientLayout() {
  * for the person now on screen (and nothing from the previous person lingers).
  */
 function ProfileScreens() {
-  const { viewing } = useProfile();
+  const { profileKey } = useProfile();
   const t = useT();
   return (
-    <UnreadProvider key={viewing?.id ?? 'self'}>
+    <UnreadProvider key={profileKey}>
       <PendingRoute />
       <TourProvider>
         <Stack

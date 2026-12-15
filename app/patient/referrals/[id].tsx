@@ -72,7 +72,7 @@ export default function ReferralDetailScreen() {
       : apptDate ?? apptTime ?? ''
     : null;
   // The letter link comes from the server: a saved copy can't fetch it.
-  const needsServer = offline || stale;
+  const needsServer = !!offline || stale;
 
   return (
     <ScrollView

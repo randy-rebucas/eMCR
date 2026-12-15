@@ -276,6 +276,8 @@ export interface NotificationsEnvelope {
 /** A person the signed-in patient manages. `id` is sent as `X-Patient-Profile`. */
 export interface FamilyMember {
   id: string;
+  /** Every record of this person (one per clinic), `id` included. Missing from older servers. */
+  recordIds?: string[];
   firstName: string;
   lastName: string;
   dateOfBirth: string | null;
@@ -303,7 +305,7 @@ export interface FamilyOverview {
    * Null for a guardian-only eMCR account (no record of its own): the session is signed in on
    * one of `members`.
    */
-  self: { id: string; firstName: string; lastName: string } | null;
+  self: { id: string; recordIds?: string[]; firstName: string; lastName: string } | null;
   /** True when `self` is null. Missing from older servers. */
   guardianOnly?: boolean;
   members: FamilyMember[];

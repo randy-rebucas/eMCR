@@ -1,5 +1,6 @@
 import { useEffect, useRef } from 'react';
 import { AppState, Platform } from 'react-native';
+import { getCalendars } from 'expo-localization';
 import * as SecureStore from 'expo-secure-store';
 import { ApiError, apiFetch, ListEnvelope } from './api';
 import { useRefreshOn } from './events';
@@ -14,9 +15,10 @@ import { PlainKey, possessiveName, t, useLanguage } from './i18n';
  * Medicine reminders, scheduled on this phone only (no server sync).
  *
  * The schedule is kept per family profile in SecureStore (medicine names are PHI), in a compact
- * form. Notifications are one repeating daily trigger per profile and time of day, never one per
- * dose, and their text never names a medicine. Times are the phone's local wall clock, which is
- * what the OS triggers use.
+ * form. Notifications are one per profile, time of day and date, never one per dose, and their text
+ * never names a medicine. They are scheduled a limited number of days ahead and topped up whenever
+ * the app is opened, so reminders for a prescription the clinic stopped end by themselves. Times
+ * are the phone's local wall clock.
  */
 
 // ── Frequency → suggested times ──────────────────────────────────────────────
@@ -143,8 +145,18 @@ const MAX_MEDS = 20;
 const MAX_TIMES = 6;
 const ID_PREFIX = 'medrem-';
 const CHANNEL_ID = 'medicine-reminders';
-/** iOS keeps 64 pending local notifications per app; leave headroom. */
-const NOTIFICATION_BUDGET = 60;
+/**
+ * Most notifications scheduled at once. iOS keeps only 64 pending ones per app; leave headroom.
+ * Android allows 500 alarms per app; this keeps rescheduling quick.
+ */
+const NOTIFICATION_BUDGET = Platform.OS === 'ios' ? 60 : 120;
+/** How many days ahead reminders are scheduled at most; opening the app extends them again. */
+const MAX_DAYS_AHEAD = 30;
+/**
+ * With so many reminder times that each would get fewer days than this, a time repeats daily
+ * instead (until the app next syncs): reminders that stop after a day or two would be worse.
+ */
+const MIN_DAYS_AHEAD = 3;
 const DAY = 24 * 60 * 60 * 1000;
 
 const safeId = (id: string) => id.replace(/[^\w.-]/g, '');
@@ -371,14 +383,14 @@ interface Slot {
   end: number | null;
 }
 
-/** Remaining fire dates (device-local) for a slot whose courses all end at `end`. */
-function fireDates(time: string, end: number, now: number): Date[] {
+/** The next fire dates (device-local) for a slot, up to its courses' `end` and `MAX_DAYS_AHEAD`. */
+function fireDates(time: string, end: number | null, now: number): Date[] {
   const out: Date[] = [];
   const mins = toMinutes(time);
   const d = new Date(now);
   d.setHours(Math.floor(mins / 60), mins % 60, 0, 0);
   if (d.getTime() <= now) d.setDate(d.getDate() + 1);
-  while (d.getTime() < end && out.length <= NOTIFICATION_BUDGET) {
+  while ((end === null || d.getTime() < end) && out.length < MAX_DAYS_AHEAD) {
     out.push(new Date(d));
     d.setDate(d.getDate() + 1);
   }
@@ -388,18 +400,22 @@ function fireDates(time: string, end: number, now: number): Date[] {
 /**
  * Translated when the reminder is scheduled, in the app's language at that moment. `until`: a
  * repeating reminder for courses that end (no room for one-off ones) says when the course ends,
- * since the OS repeats it until the app next syncs, which may be after that day.
+ * since the OS repeats it until the app next syncs, which may be after that day. `last`: the last
+ * one scheduled though the medicine goes on asks the patient to open the app, which adds more.
  */
-function content(slot: Slot, until?: number) {
+function content(slot: Slot, { until, last = false }: { until?: number; last?: boolean } = {}) {
   const body = slot.who
     ? t('medicines.notify.bodyFor', { whose: possessiveName(slot.who) })
     : t('medicines.notify.body');
+  const text =
+    until !== undefined
+      ? `${body} ${t('medicines.notify.courseUntil', { date: formatDate(new Date(until - 1), { month: 'short', day: 'numeric' }) })}`
+      : last
+        ? `${body} ${t('medicines.notify.openToContinue')}`
+        : body;
   return {
     title: slot.who ? t('medicines.notify.titleFor', { name: slot.who }) : t('medicines.notify.title'),
-    body:
-      until !== undefined
-        ? `${body} ${t('medicines.notify.courseUntil', { date: formatDate(new Date(until - 1), { month: 'short', day: 'numeric' }) })}`
-        : body,
+    body: text,
     data: { tag: `medicine-reminder-${slot.time}`, profileId: slot.profileId, slot: slot.time },
   };
 }
@@ -424,15 +440,63 @@ function serial<T>(task: () => Promise<T>): Promise<T> {
   return next;
 }
 
+/** The phone's time zone as last scheduled with (`rescheduleNow`), to notice a change on return. */
+let scheduledZone: string | null = null;
+
+/** Zone name and current offset, read from the OS (the JS engine may keep the zone it started with). */
+function phoneZone(): string {
+  let zone: string | null = null;
+  try {
+    zone = getCalendars()[0]?.timeZone ?? null;
+  } catch {
+    // The offset alone still notices most changes.
+  }
+  return `${zone ?? ''}|${new Date().getTimezoneOffset()}`;
+}
+
+/**
+ * How far this JS engine's local time is off the phone's, in ms (0 except after the time zone
+ * changed while the app was running). A `Date` built at `now - skew` reads the phone's wall clock;
+ * adding the skew back gives the real moment.
+ */
+function zoneSkew(now: number): number {
+  try {
+    const timeZone = getCalendars()[0]?.timeZone;
+    if (!timeZone) return 0;
+    const parts = new Intl.DateTimeFormat('en-US', {
+      timeZone,
+      hourCycle: 'h23',
+      year: 'numeric',
+      month: 'numeric',
+      day: 'numeric',
+      hour: 'numeric',
+      minute: 'numeric',
+    }).formatToParts(new Date(now));
+    const part = (type: string) => Number(parts.find((p) => p.type === type)?.value);
+    const wall = Date.UTC(part('year'), part('month') - 1, part('day'), part('hour') % 24, part('minute'));
+    const phoneOffset = wall - Math.floor(now / 60_000) * 60_000;
+    const skew = -new Date(now).getTimezoneOffset() * 60_000 - phoneOffset;
+    return Number.isFinite(skew) ? skew : 0;
+  } catch {
+    return 0;
+  }
+}
+
+/** Whether the phone moved to another time zone since the reminders were scheduled. */
+export function reminderZoneChanged(): boolean {
+  return scheduledZone !== null && scheduledZone !== phoneZone();
+}
+
 /**
  * Replaces this app's medicine notifications with the stored schedules of every profile.
- * Slots whose courses all end soon get one-off date triggers (so they stop on time even if the
- * app isn't opened) while the budget allows; everything else is a repeating daily trigger, which
- * stops at the next sync after the course ends (the app has no background task to cancel it on
- * the day). A daily trigger for a course that ends says the end date in its text, so one that
- * still fires after the course (app not opened since) explains itself. Every sync (launch, return
- * to the app, prescription refresh) rolls the window forward, so as the end nears a course moves
- * onto date triggers.
+ * Every slot gets one-off notifications for its next days, up to the end of its courses and
+ * `MAX_DAYS_AHEAD`, sharing the budget evenly. The app has no background task to cancel them when
+ * the clinic stops a prescription, so this bounds how long they can go on. Every sync (launch,
+ * return to the app, prescription refresh) starts the window again from today; the last one
+ * scheduled for a medicine that goes on asks the patient to open the app. Only when there are so
+ * many times that each would get less than `MIN_DAYS_AHEAD` days does a slot fall back to a daily
+ * repeating trigger; for a course that ends its text says the end date, so one that still fires
+ * after the course (app not opened since) explains itself.
  */
 export function rescheduleAll(): Promise<void> {
   return serial(rescheduleNow);
@@ -449,7 +513,10 @@ async function rescheduleNow(): Promise<void> {
   const index = await readIndex();
   if (!index?.profiles.length) return;
 
+  scheduledZone = phoneZone();
   const now = Date.now();
+  // Dates below are in the engine's local time; shifted so it reads the phone's wall clock.
+  const skew = zoneSkew(now);
   const slots = new Map<string, Slot>();
   for (const profileId of index.profiles) {
     const schedule = await loadSchedule(profileId);
@@ -466,14 +533,25 @@ async function rescheduleNow(): Promise<void> {
 
   const list = [...slots.values()].slice(0, NOTIFICATION_BUDGET);
   const plans = list
-    .map((slot) => ({ slot, dates: slot.end === null ? null : fireDates(slot.time, slot.end, now) }))
-    .filter((p) => p.dates === null || p.dates.length > 0);
-  // Spend the spare budget on the shortest bounded courses first.
-  let spare = NOTIFICATION_BUDGET - plans.length;
-  for (const plan of [...plans].sort((a, b) => (a.dates?.length ?? Infinity) - (b.dates?.length ?? Infinity))) {
-    if (!plan.dates) continue;
-    if (plan.dates.length - 1 <= spare) spare -= plan.dates.length - 1;
-    else plan.dates = null;
+    .map((slot) => ({ slot, dates: fireDates(slot.time, slot.end === null ? null : slot.end - skew, now - skew) as Date[] | null, last: false }))
+    .filter((p) => p.dates?.length);
+  // Share the budget evenly, shortest first: what a course ending soon doesn't need goes to the rest.
+  let spare = NOTIFICATION_BUDGET;
+  let left = plans.length;
+  for (const plan of [...plans].sort((a, b) => a.dates!.length - b.dates!.length)) {
+    const dates = plan.dates!;
+    const share = Math.floor(spare / left--);
+    if (dates.length > share && share < MIN_DAYS_AHEAD) {
+      plan.dates = null;
+      spare--;
+      continue;
+    }
+    plan.dates = dates.slice(0, share);
+    spare -= plan.dates.length;
+    // More doses follow than are scheduled: the last one says so.
+    const next = new Date(plan.dates[plan.dates.length - 1]);
+    next.setDate(next.getDate() + 1);
+    plan.last = plan.slot.end === null || next.getTime() + skew < plan.slot.end;
   }
 
   if (Platform.OS === 'android') {
@@ -484,21 +562,34 @@ async function rescheduleNow(): Promise<void> {
   }
 
   const T = Notifications.SchedulableTriggerInputTypes;
-  for (const { slot, dates } of plans) {
+  for (const { slot, dates, last } of plans) {
     const base = `${ID_PREFIX}${safeId(slot.profileId)}-${slot.time.replace(':', '')}`;
     const mins = toMinutes(slot.time);
     if (dates) {
-      for (const date of dates) {
+      for (const [i, date] of dates.entries()) {
         await Notifications.scheduleNotificationAsync({
           identifier: `${base}-${toYmd(date)}`,
-          content: content(slot),
-          trigger: { type: T.DATE, date, channelId: CHANNEL_ID },
+          content: content(slot, { last: last && i === dates.length - 1 }),
+          // iOS: calendar parts, not a moment, so the reminder keeps its clock time when the phone
+          // changes time zone. Android only has moments; `useMedicineReminderSync` reschedules there.
+          trigger:
+            Platform.OS === 'ios'
+              ? {
+                  type: T.CALENDAR,
+                  year: date.getFullYear(),
+                  month: date.getMonth() + 1,
+                  day: date.getDate(),
+                  hour: date.getHours(),
+                  minute: date.getMinutes(),
+                  repeats: false,
+                }
+              : { type: T.DATE, date: new Date(date.getTime() + skew), channelId: CHANNEL_ID },
         });
       }
     } else {
       await Notifications.scheduleNotificationAsync({
         identifier: base,
-        content: content(slot, slot.end ?? undefined),
+        content: content(slot, { until: slot.end ?? undefined }),
         trigger: { type: T.DAILY, hour: Math.floor(mins / 60), minute: mins % 60, channelId: CHANNEL_ID },
       });
     }
@@ -726,8 +817,9 @@ async function syncAllProfiles(owner: string): Promise<void> {
 
 /**
  * Keeps reminders in step without the Medicines screen open: on launch, on return to the app
- * (at most every few hours), whenever prescriptions refresh, and when the app language changes
- * (the notification text is translated when it is scheduled). Every profile with reminders is
+ * (at most every few hours; at once when the phone's time zone changed), whenever prescriptions
+ * refresh, and when the app language changes (the notification text is translated when it is
+ * scheduled). Every profile with reminders is
  * reconciled, not only the one on screen. Schedules left by a different account are wiped.
  */
 export function useMedicineReminderSync(owner: string | null | undefined) {
@@ -758,7 +850,10 @@ export function useMedicineReminderSync(owner: string | null | undefined) {
 
   useEffect(() => {
     const sub = AppState.addEventListener('change', (state) => {
-      if (state === 'active') run.current(false);
+      if (state !== 'active') return;
+      // Needs no server call, so it isn't held back by the sync interval or a dead connection.
+      if (reminderZoneChanged()) rescheduleAll().catch(() => {});
+      run.current(false);
     });
     return () => sub.remove();
   }, []);

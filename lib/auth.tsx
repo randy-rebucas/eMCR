@@ -15,12 +15,13 @@ import {
   tokenIdentity,
   TokenPair,
 } from './api';
-import { clearSession, getOrCreateDeviceId, getSession } from './storage';
-import { registerForPushNotifications, watchPushToken } from './push';
+import { clearSession, getOrCreateDeviceId, getSession, sessionGeneration } from './storage';
+import { registerForPushNotifications, retryPushUnregister, unregisterPush, watchPushToken } from './push';
 import { clearDocumentCache } from './documents';
 import { noteFreshSignIn } from './appLock';
 import { emitRefresh } from './events';
-import { clearOfflineCache } from './offlineCache';
+import { clearOfflineCache, offlineCacheEpoch, offlineCacheKey, readOffline, writeOffline } from './offlineCache';
+import { flushServerSignOuts, queueServerSignOut, shouldRetrySignOut } from './signOutQueue';
 import { t } from './i18n';
 import { clearMedicineReminders, resumeMedicineReminders, suspendMedicineReminders } from './medicineReminders';
 import { clearEmcrSignInState, getCredentialStep, noteEmcrSignInCompleted, setCredentialStep } from './emcr';
@@ -29,7 +30,17 @@ import { EmcrSession, PatientProfile, PatientSummary } from './types';
 type AuthState =
   | { status: 'loading' }
   | { status: 'signedOut' }
-  | { status: 'signedIn'; patient: PatientSummary | null; guardianOnly: boolean };
+  | {
+      status: 'signedIn';
+      patient: PatientSummary | null;
+      guardianOnly: boolean;
+      /** The record the session is signed in on, known from the token even before `patient` loads. */
+      recordId: string | null;
+      /** Counts the sign-ins since launch (0: the stored session), so a replaced session shows. */
+      signIn: number;
+      /** False while `patient` is missing or a saved copy: the server is asked who is signed in. */
+      confirmed: boolean;
+    };
 
 interface PatientTokenResponse extends TokenPair {
   patient: PatientSummary;
@@ -40,6 +51,12 @@ interface PatientTokenResponse extends TokenPair {
 /** Whether a token is a guardian-only eMCR session (`rel: "guardian"`; refresh keeps it). */
 function isGuardianToken(token: string | null | undefined): boolean {
   return !!token && tokenClaims(token)?.rel === 'guardian';
+}
+
+/** The patient record a token is signed in on. */
+function tokenRecordId(token: string | null | undefined): string | null {
+  const id = token ? tokenClaims(token)?.patientId : null;
+  return typeof id === 'string' && id ? id : null;
 }
 
 /**
@@ -65,10 +82,20 @@ function owePasswordChange(): void {
  */
 const ME_WITH_PHOTO_PATH = '/api/patients/me?include=photo';
 
+/** Who is signed in, kept with the offline copies so a launch doesn't wait for the server. */
+const SUMMARY_CACHE_KEY = offlineCacheKey(ME_WITH_PHOTO_PATH, null, 'summary');
+
+/** A sign-out waits no longer than this for the server; `signOutQueue` tells it later. */
+const SIGN_OUT_TIMEOUT_MS = 10_000;
+
 interface AuthContextValue {
   loading: boolean;
   signedIn: boolean;
   patient: PatientSummary | null;
+  /** The record the session is signed in on; known even while `patient` isn't loaded. */
+  recordId: string | null;
+  /** Changes with every sign-in (also one that replaces a session), never when `patient` loads late. */
+  signIn: number;
   /**
    * Signed in on a record the account manages, with no record of its own (eMCR guardian-only).
    * Credential actions (password, login QR, family add/remove) aren't available.
@@ -155,6 +182,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
   const stateRef = useRef(state);
   stateRef.current = state;
   const signingOut = useRef(false);
+  const signIns = useRef(0);
   /** Who the last session on this device signed in (token identity); null after a sign-out. */
   const lastIdentity = useRef<string | null>(null);
   /** The last signed-in summary, to come back to when an expired session is restored. */
@@ -217,68 +245,97 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     (async () => {
       const session = await getSession();
       if (!session) {
-        setState({ status: 'signedOut' });
+        setState((prev) => (prev.status === 'loading' ? { status: 'signedOut' } : prev));
         return;
       }
       lastIdentity.current = tokenIdentity(session.accessToken);
+      const recordId = tokenRecordId(session.accessToken);
       if (isPasswordChangeToken(session.accessToken)) {
         // Signed in with the clinic's temporary password and never replaced it: nothing loads
         // until it is (app/index.tsx sends the patient to /create-password). Works offline too.
         owePasswordChange();
-        setState({ status: 'signedIn', patient: null, guardianOnly: isGuardianToken(session.accessToken) });
-        return;
       }
-      try {
-        const profile = await apiRequest<PatientProfile>(ME_WITH_PHOTO_PATH);
-        const current = await getSession();
-        setState({
-          status: 'signedIn',
-          patient: patientSummaryFromProfile(profile),
-          guardianOnly: isGuardianToken(current?.accessToken),
-        });
-        registerForPushNotifications({ prompt: false }).catch(() => {});
-      } catch (error) {
-        if (isPasswordChangeRequired(error)) {
-          owePasswordChange();
-          setState({ status: 'signedIn', patient: null, guardianOnly: isGuardianToken(session.accessToken) });
-          return;
-        }
-        if (error instanceof ApiError && (error.status === 401 || error.status === 403)) {
-          // 401 here means even the refresh failed (expired: reminders are kept for the same
-          // account's next sign-in); 403 means the account was deactivated (everything goes).
-          await endSessionAfterRefusal(error);
-          return;
-        }
-        // Offline or server error: keep the session; screens show their own errors.
-        setState({ status: 'signedIn', patient: null, guardianOnly: isGuardianToken(session.accessToken) });
-      }
+      // Straight in, with the name and picture saved last time: a weak signal must not hold the app
+      // on a spinner when there are saved records to show. The server is asked right after (below).
+      const saved = await readOffline<PatientSummary>(SUMMARY_CACHE_KEY);
+      const known = saved && recordId !== null && saved.data?.id === recordId ? saved.data : null;
+      setState((prev) =>
+        prev.status === 'loading'
+          ? {
+              status: 'signedIn',
+              patient: known,
+              guardianOnly: isGuardianToken(session.accessToken),
+              recordId,
+              signIn: signIns.current,
+              confirmed: false,
+            }
+          : prev
+      );
     })();
   }, []);
 
   const signedIn = state.status === 'signedIn';
-  const summaryMissing = state.status === 'signedIn' && state.patient === null;
+  const unconfirmed = state.status === 'signedIn' && !state.confirmed;
+
+  // Keep who is signed in for the next launch (encrypted, and gone with the session).
+  const confirmedPatient = state.status === 'signedIn' && state.confirmed ? state.patient : null;
+  useEffect(() => {
+    if (!confirmedPatient) return;
+    const epoch = offlineCacheEpoch();
+    getSession().then((session) => {
+      if (tokenRecordId(session?.accessToken) === confirmedPatient.id) writeOffline(SUMMARY_CACHE_KEY, confirmedPatient, epoch);
+    });
+  }, [confirmedPatient]);
+
+  // A sign-out the server (or Google, for push) couldn't be told about yet: try again at launch, on
+  // return to the app, when the server answers again, and every minute.
+  useEffect(() => {
+    const retry = () => {
+      flushServerSignOuts();
+      retryPushUnregister();
+    };
+    retry();
+    const appState = AppState.addEventListener('change', (next) => {
+      if (next === 'active') retry();
+    });
+    const unsubscribe = onServerReachable(retry);
+    const timer = setInterval(retry, 60_000);
+    return () => {
+      appState.remove();
+      unsubscribe();
+      clearInterval(timer);
+    };
+  }, []);
 
   useEffect(() => {
     if (!signedIn) return;
     return watchPushToken();
   }, [signedIn]);
 
-  // Opened offline on a stored session: who is signed in is fetched again when the app comes back
-  // to the foreground, when the server answers again, and every minute until it loads.
+  // Opened on a stored session: ask the server who is signed in, at once, then (offline, or it
+  // can't answer) when the app comes back to the foreground, when the server answers again, and
+  // every minute until it loads.
   useEffect(() => {
-    if (!summaryMissing) return;
+    if (!unconfirmed) return;
     let inFlight = false;
     let cancelled = false;
     const retry = () => {
       if (inFlight || cancelled) return;
       inFlight = true;
+      const askedAs = sessionGeneration();
       apiRequest<PatientProfile>(ME_WITH_PHOTO_PATH, { profile: false })
         .then(async (profile) => {
           const current = await getSession();
-          if (cancelled || !current) return;
+          // Another sign-in meanwhile: this answer is about the previous one.
+          if (cancelled || !current || askedAs !== sessionGeneration()) return;
           setState((prev) =>
-            prev.status === 'signedIn' && prev.patient === null
-              ? { status: 'signedIn', patient: patientSummaryFromProfile(profile), guardianOnly: isGuardianToken(current.accessToken) }
+            prev.status === 'signedIn' && !prev.confirmed
+              ? {
+                  ...prev,
+                  patient: patientSummaryFromProfile(profile),
+                  guardianOnly: isGuardianToken(current.accessToken),
+                  confirmed: true,
+                }
               : prev
           );
           registerForPushNotifications({ prompt: false }).catch(() => {});
@@ -302,6 +359,10 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           inFlight = false;
         });
     };
+    // Not while the clinic's temporary password is in use: the server refuses it until replaced.
+    getSession().then((session) => {
+      if (!isPasswordChangeToken(session?.accessToken)) retry();
+    });
     const appState = AppState.addEventListener('change', (next) => {
       if (next === 'active') retry();
     });
@@ -313,7 +374,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       unsubscribe();
       clearInterval(timer);
     };
-  }, [summaryMissing, endSessionAfterRefusal]);
+  }, [unconfirmed, endSessionAfterRefusal]);
 
   const completeSignIn = useCallback(async (result: PatientTokenResponse) => {
     noteFreshSignIn();
@@ -337,8 +398,11 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
     setNotice(null);
     setState({
       status: 'signedIn',
-      patient: result.patient,
+      patient: result.patient ?? null,
       guardianOnly: result.guardianOnly ?? isGuardianToken(result.token),
+      recordId: result.patient?.id ?? tokenRecordId(result.token),
+      signIn: ++signIns.current,
+      confirmed: !!result.patient,
     });
     emitRefresh('notifications');
     registerForPushNotifications({ prompt: false }).catch(() => {});
@@ -425,16 +489,21 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
         status: 'signedIn',
         patient: restored?.patient ?? null,
         guardianOnly: restored?.guardianOnly ?? isGuardianToken(pair.token),
+        recordId: restored?.patient?.id ?? tokenRecordId(pair.token),
+        signIn: ++signIns.current,
+        confirmed: false,
       });
       if (restored?.patient?.id) resumeMedicineReminders(restored.patient.id).catch(() => {});
     }
     // Opened on a temporary-password session, who is signed in couldn't load: it can now.
     const shown = stateRef.current;
-    if (!isPasswordChangeToken(pair.token) && (!session || (shown.status === 'signedIn' && shown.patient === null))) {
+    if (!isPasswordChangeToken(pair.token) && (!session || (shown.status === 'signedIn' && !shown.confirmed))) {
       apiRequest<PatientProfile>(ME_WITH_PHOTO_PATH, { profile: false })
         .then((profile) => {
           setState((now) =>
-            now.status === 'signedIn' && now.patient === null ? { ...now, patient: patientSummaryFromProfile(profile) } : now
+            now.status === 'signedIn' && !now.confirmed
+              ? { ...now, patient: patientSummaryFromProfile(profile), confirmed: true }
+              : now
           );
         })
         .catch(() => {});
@@ -462,6 +531,7 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           // when the access token has expired.
           await apiFetch(path, {
             method: 'DELETE',
+            timeoutMs: SIGN_OUT_TIMEOUT_MS,
             // Read at send time: if the access token had to be refreshed first, the
             // refresh token rotated and only the new one is worth revoking.
             bodyFactory: async () => {
@@ -471,6 +541,9 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
           });
         } catch (error) {
           failure = error;
+          // The server couldn't be told: keep the refresh token aside only to have it revoked.
+          const current = await getSession();
+          if (current?.refreshToken && shouldRetrySignOut(error)) await queueServerSignOut(current.refreshToken);
         }
       }
       // Whatever the server said, this device is signed out.
@@ -479,6 +552,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       lastSignedIn.current = null;
       resumeAfterSignIn = null;
       await clearSession();
+      // Alerts for this patient stop on this phone, whether or not the server could be told.
+      await unregisterPush();
       clearDocumentCache();
       clearEmcrSignInState();
       await clearMedicineReminders().catch(() => {});
@@ -505,6 +580,8 @@ export function AuthProvider({ children }: { children: React.ReactNode }) {
       loading: state.status === 'loading',
       signedIn,
       patient: state.status === 'signedIn' ? state.patient : null,
+      recordId: state.status === 'signedIn' ? state.recordId : null,
+      signIn: state.status === 'signedIn' ? state.signIn : 0,
       guardianOnly: state.status === 'signedIn' ? state.guardianOnly : false,
       notice,
       clearNotice: () => setNotice(null),

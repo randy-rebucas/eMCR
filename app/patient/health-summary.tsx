@@ -10,7 +10,7 @@ import { useProfile } from '@/lib/profile';
 import { HealthSummary, SummaryMedication } from '@/lib/types';
 import { formatDate, humanize } from '@/lib/format';
 import { colors, radius, spacing } from '@/lib/theme';
-import { IconName, LoadingView, useBottomPadding } from '@/components/ui';
+import { IconName, LoadingView, RefreshErrorBanner, useBottomPadding } from '@/components/ui';
 import { AppHeader } from '@/components/AppHeader';
 import { ErrorState } from '@/components/ErrorState';
 import { OfflineBanner } from '@/components/OfflineBanner';
@@ -79,6 +79,8 @@ export default function HealthSummaryScreen() {
       {header}
 
       <OfflineBanner offline={offline} updatedAt={updatedAt} />
+      {/* Any other failed refresh: what's below is the last copy. */}
+      <RefreshErrorBanner error={error} show={!offline && !!s} />
       {error && !s ? (
         <ErrorState message={error} onRetry={refresh} />
       ) : s ? (
@@ -116,9 +118,9 @@ export default function HealthSummaryScreen() {
               <TouchableOpacity
                 style={[styles.heroButton, styles.heroButtonPrimary, (offline || stale) && styles.heroButtonOff]}
                 onPress={downloadPdf}
-                disabled={downloading || offline || stale}
+                disabled={downloading || !!offline || stale}
                 accessibilityRole="button"
-                accessibilityState={{ disabled: downloading || offline || stale, busy: downloading }}
+                accessibilityState={{ disabled: downloading || !!offline || stale, busy: downloading }}
               >
                 {downloading ? (
                   <ActivityIndicator color={colors.primaryText} />

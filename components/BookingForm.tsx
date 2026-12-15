@@ -255,7 +255,45 @@ export function BookingForm({
     })).filter((g) => g.slots.length > 0);
   }, [slots, currentTime]);
 
-  if (doctorsQuery.loading || waitForClinics) {
+  // Also above a clinic whose doctors couldn't load (or has none online), so another can be picked.
+  const clinicStep = chooseClinic ? (
+    <Step n={1} title={t('appointments.book.step.clinic')} done>
+      <View accessibilityRole="radiogroup" style={styles.clinics}>
+        {clinicList.map((c) => {
+          const selected = c.tenantId === activeClinic;
+          const where = [c.address?.street, c.address?.city].filter(Boolean).join(', ');
+          return (
+            <TouchableOpacity
+              key={c.tenantId}
+              style={[styles.clinic, selected && styles.selected]}
+              onPress={() => pickClinic(c.tenantId)}
+              accessibilityRole="radio"
+              accessibilityState={{ selected }}
+              accessibilityLabel={where ? `${c.name}, ${where}` : c.name}
+            >
+              <Ionicons name="business-outline" size={22} color={colors.primary} />
+              <View style={styles.flex}>
+                <Text style={styles.clinicName}>{c.name}</Text>
+                {where ? <Text style={styles.clinicWhere}>{where}</Text> : null}
+              </View>
+              <Ionicons
+                name={selected ? 'checkmark-circle' : 'ellipse-outline'}
+                size={22}
+                color={selected ? colors.primary : colors.border}
+              />
+            </TouchableOpacity>
+          );
+        })}
+      </View>
+    </Step>
+  ) : !moving && clinicName ? (
+    <View style={styles.atClinic}>
+      <Ionicons name="business-outline" size={16} color={colors.primaryOnSoft} />
+      <Text style={styles.atClinicText}>{t('appointments.book.atClinic', { clinic: clinicName })}</Text>
+    </View>
+  ) : null;
+
+  if (doctorsQuery.loading || (doctorsQuery.refreshing && !doctorsQuery.data) || waitForClinics) {
     return (
       <View style={styles.center}>
         <ActivityIndicator color={colors.primary} />
@@ -264,7 +302,10 @@ export function BookingForm({
   }
   if (doctorsQuery.error && !doctorsQuery.data) {
     return (
-      <ErrorView message={doctorsQuery.error} onRetry={doctorsQuery.refresh} />
+      <View style={clinicStep ? styles.panel : undefined}>
+        {clinicStep}
+        <ErrorView message={doctorsQuery.error} onRetry={doctorsQuery.refresh} />
+      </View>
     );
   }
   if (moving && !doctors.some((d) => d._id === doctorId)) {
@@ -280,14 +321,17 @@ export function BookingForm({
   }
   if (doctors.length === 0) {
     return (
-      <View style={styles.center}>
-        <Text style={styles.muted}>{t('appointments.book.noDoctors')}</Text>
+      <View style={clinicStep ? styles.panel : undefined}>
+        {clinicStep}
+        <View style={styles.center}>
+          <Text style={styles.muted}>{t('appointments.book.noDoctors')}</Text>
+        </View>
       </View>
     );
   }
 
   const showSpecialties = !moving && specialties.length > 1;
-  let step = 0;
+  let step = chooseClinic ? 1 : 0;
   const nextStep = () => ++step;
 
   function isBookable(d: Date): boolean {
@@ -396,42 +440,7 @@ export function BookingForm({
 
   return (
     <View style={styles.panel}>
-      {chooseClinic ? (
-        <Step n={nextStep()} title={t('appointments.book.step.clinic')} done>
-          <View accessibilityRole="radiogroup" style={styles.clinics}>
-            {clinicList.map((c) => {
-              const selected = c.tenantId === activeClinic;
-              const where = [c.address?.street, c.address?.city].filter(Boolean).join(', ');
-              return (
-                <TouchableOpacity
-                  key={c.tenantId}
-                  style={[styles.clinic, selected && styles.selected]}
-                  onPress={() => pickClinic(c.tenantId)}
-                  accessibilityRole="radio"
-                  accessibilityState={{ selected }}
-                  accessibilityLabel={where ? `${c.name}, ${where}` : c.name}
-                >
-                  <Ionicons name="business-outline" size={22} color={colors.primary} />
-                  <View style={styles.flex}>
-                    <Text style={styles.clinicName}>{c.name}</Text>
-                    {where ? <Text style={styles.clinicWhere}>{where}</Text> : null}
-                  </View>
-                  <Ionicons
-                    name={selected ? 'checkmark-circle' : 'ellipse-outline'}
-                    size={22}
-                    color={selected ? colors.primary : colors.border}
-                  />
-                </TouchableOpacity>
-              );
-            })}
-          </View>
-        </Step>
-      ) : !moving && clinicName ? (
-        <View style={styles.atClinic}>
-          <Ionicons name="business-outline" size={16} color={colors.primaryOnSoft} />
-          <Text style={styles.atClinicText}>{t('appointments.book.atClinic', { clinic: clinicName })}</Text>
-        </View>
-      ) : null}
+      {clinicStep}
       {showSpecialties ? (
         <Step n={nextStep()} title={t('appointments.book.step.specialty')} done={specialty !== ALL}>
           <ScrollView horizontal showsHorizontalScrollIndicator={false} contentContainerStyle={styles.hList}>

@@ -1,5 +1,56 @@
 # eMCR release notes
 
+## 1.1.8
+
+Fixes from the December 2026 audit: the app no longer hangs on a weak signal, notifications open the
+right person's records, signing out stops push alerts on the phone, App Lock covers everything, and
+medicine reminders end by themselves.
+
+**Needs a new store build:** Expo and React Native were updated (Expo 58.1, React Native 0.88.2), so
+this cannot ship over the air. No new native modules and no new permissions; Android's "display over
+other apps" permission (`SYSTEM_ALERT_WINDOW`, unused) is now blocked.
+
+**Backend:** nothing has to be deployed first. Two optional server additions make notifications about
+a patient with records in several clinics exact: `data.profileId` on the patient's own pushes, and
+`recordIds` on each person in `GET /api/patients/me/family`. Without `recordIds`, a push about another
+record of the same person says the person isn't in the family list instead of opening.
+
+### Google Play "What's new" (under 500 characters)
+
+```
+• Opens faster on a weak signal, and says when you're seeing saved records
+• Notifications open the right family member's records
+• Signing out stops alerts on that phone, even when you're offline
+• App Lock now covers every screen and pop-up
+• Medicine reminders follow your time zone. Open the app now and then to keep them coming
+• Bug fixes and improvements
+```
+
+### Full notes
+
+- **Weak signal:** a reply that stalls halfway now times out instead of loading for ever; downloads
+  stop only after 45 seconds without progress; an unreadable reply counts as a network error and is
+  never saved as the record. The app opens at once from the stored sign-in and checks the account
+  behind it.
+- **Saved copies:** when the server is down (502, 503, 504) saved records stay on screen under a
+  "can't update right now" banner; detail screens say so when a refresh failed.
+- **Family:** a notification or reminder about someone else opens only once the app has switched to
+  them; otherwise a message offers to try again. The family list is kept (encrypted) for offline use.
+- **Sign-out:** the phone is taken off push, and a sign-out the server couldn't be told about is sent
+  again later (the refresh token is kept apart for that, for at most 24 hours).
+- **Reinstall (iPhone):** a sign-in left in the keychain by a deleted app is cleared on first launch.
+  Updating from 1.1.7 keeps patients signed in.
+- **App Lock:** the lock covers open sheets, the QR scanner and pop-ups, and hides the records from
+  screen readers.
+- **Medicine reminders:** scheduled up to 30 days ahead (fewer with many reminder times) and topped up
+  whenever the app is opened; the last one asks to open the app. They follow the phone's time zone.
+- **Booking:** the clinic can still be changed when its doctors couldn't load or it has none, and
+  switching clinic never shows the previous clinic's data.
+- **Share link:** a double tap can't create two links; when the reply is lost, the app says a link may
+  exist and reloads the list so it can be revoked.
+- **Other:** downloaded documents are cleared at launch; the server's maintenance message is shown in
+  the app's language.
+
 ## 1.1.7
 
 A rebuild of 1.1.6 under a new version number: **no app changes since 1.1.6**. Use it when 1.1.6

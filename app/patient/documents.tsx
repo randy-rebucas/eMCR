@@ -91,7 +91,7 @@ export default function DocumentsScreen() {
   // Shown on the row that failed, not at the top of the list where it may be off screen.
   const [openError, setOpenError] = useState<{ id: string; message: string } | null>(null);
   // Files download from the server: a saved list can be read, not opened.
-  const needsServer = list.offline || list.stale;
+  const needsServer = !!list.offline || list.stale;
 
   const total = list.extra?.pagination?.total;
   const q = search.trim().toLowerCase();

@@ -118,7 +118,7 @@ export default function NotificationsScreen() {
   );
   const newest = list.items[0] ?? null;
   // Marking read needs the server: not from a saved copy.
-  const cached = list.offline || list.stale;
+  const cached = !!list.offline || list.stale;
 
   // A category can be sparse in the first page; keep fetching until something shows or the feed ends.
   useEffect(() => {

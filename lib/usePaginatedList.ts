@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiFetch, ApiError, errorMessage, getActiveProfileId, Pagination } from './api';
+import { apiFetch, ApiError, errorMessage, getActiveProfileId, OfflineReason, offlineReason, Pagination } from './api';
 import { RefreshTopic, useRefreshOn } from './events';
 import {
   offlineCacheEpoch,
@@ -11,7 +11,7 @@ import {
 } from './offlineCache';
 import { sessionGeneration } from './storage';
 import { t } from './i18n';
-import { isNetworkError } from './useApiData';
+import type { OfflineState } from './useApiData';
 
 interface Options {
   /** Page size sent as `limit`. */
@@ -20,8 +20,8 @@ interface Options {
   refreshOn?: RefreshTopic[];
   /**
    * Keep an encrypted copy of the first page on the device (per family profile) and show it
-   * straight away on the next visit, then refetch. When the network is down the copy stays on
-   * screen with `offline: true` and `updatedAt` = when it was saved.
+   * straight away on the next visit, then refetch. When the network or the server is down the
+   * copy stays on screen with `offline` saying which, and `updatedAt` = when it was saved.
    */
   offline?: boolean;
 }
@@ -73,8 +73,8 @@ export function usePaginatedList<T extends { _id?: string; id?: string }, X = Re
   const [loadMoreError, setLoadMoreError] = useState<string | null>(null);
   /** When the first page last loaded (epoch ms); for a saved offline copy, when it was saved. */
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
-  /** The last first-page load couldn't reach the server, and `items` is an older copy. */
-  const [offline, setOffline] = useState(false);
+  /** The last first-page load got no answer, and `items` is an older copy. */
+  const [offline, setOffline] = useState<OfflineState>(false);
   /** `items` is the saved offline copy; the server hasn't confirmed it yet this visit. */
   const [stale, setStale] = useState(false);
   const fromCache = useRef(false);
@@ -115,16 +115,16 @@ export function usePaginatedList<T extends { _id?: string; id?: string }, X = Re
       // Read before the request: a response that lands after sign-out must not be saved.
       const cacheEpoch = offlineCacheEpoch();
       const sessionGen = sessionGeneration();
-      let outcome: 'pending' | 'ok' | 'network' | 'failed' = 'pending';
+      let outcome: 'pending' | 'ok' | 'failed' | OfflineReason = 'pending';
       firstPageInFlight.current++;
       if (mode === 'initial') setLoading(true);
       if (mode === 'refresh') setRefreshing(true);
       if (mode !== 'silent') setError(null);
 
-      // Stale-while-revalidate: show the saved first page while the request runs (or after it failed offline).
+      // Stale-while-revalidate: show the saved first page while the request runs (or after it got no answer).
       if (cacheKey && mode === 'initial') {
         readOffline<Envelope<T>>(cacheKey).then((hit) => {
-          if (!hit || !current() || outcome === 'ok' || outcome === 'failed') return;
+          if (!hit?.data || !current() || outcome === 'ok' || outcome === 'failed') return;
           fromCache.current = true;
           setItems(hit.data.data ?? []);
           setExtra(hit.data as unknown as X);
@@ -134,7 +134,7 @@ export function usePaginatedList<T extends { _id?: string; id?: string }, X = Re
           setUpdatedAt(hit.savedAt);
           setStale(true);
           setLoading(false);
-          if (outcome === 'network') setOffline(true);
+          if (outcome !== 'pending') setOffline(outcome);
         });
       }
 
@@ -161,10 +161,10 @@ export function usePaginatedList<T extends { _id?: string; id?: string }, X = Re
         setExtra(json as unknown as X);
         setError(null);
       } catch (err) {
-        const network = isNetworkError(err);
-        outcome = network ? 'network' : 'failed';
+        const unanswered = offlineReason(err);
+        outcome = unanswered ?? 'failed';
         // Signed out, no access, or gone: the saved copy must not be shown again.
-        const drop = !network && err instanceof ApiError && shouldDropCacheOnStatus(err.status, err.code);
+        const drop = !unanswered && err instanceof ApiError && shouldDropCacheOnStatus(err.status, err.code);
         if (cacheKey && drop) removeOffline(cacheKey);
         if (!current()) return;
         if (drop && fromCache.current) {
@@ -174,7 +174,7 @@ export function usePaginatedList<T extends { _id?: string; id?: string }, X = Re
           setUpdatedAt(null);
           setStale(false);
         }
-        setOffline(network && (itemCount.current > 0 || fromCache.current));
+        setOffline(itemCount.current > 0 || fromCache.current ? (unanswered ?? false) : false);
         setError(errorMessage(err, t('common.failedToLoad')));
       } finally {
         firstPageInFlight.current--;

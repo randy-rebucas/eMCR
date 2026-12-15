@@ -9,7 +9,7 @@ import { Prescription } from '@/lib/types';
 import { formatDate, formatDateTime, humanize } from '@/lib/format';
 import { isCurrent, prescriberName, visitOf } from '@/lib/prescriptions';
 import { colors, radius, spacing } from '@/lib/theme';
-import { Banner, Button, LoadingView, useBottomPadding } from '@/components/ui';
+import { Banner, Button, LoadingView, RefreshErrorBanner, useBottomPadding } from '@/components/ui';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { statusLabel } from '@/components/StatusBadge';
 import { ErrorState } from '@/components/ErrorState';
@@ -55,7 +55,7 @@ export default function PrescriptionDetailScreen() {
   const current = isCurrent(data);
   const cancelled = data.status === 'cancelled';
   // The PDF needs the server: a saved copy can't fetch a fresh link.
-  const needsServer = offline || stale;
+  const needsServer = !!offline || stale;
 
   return (
     <ScrollView
@@ -64,6 +64,8 @@ export default function PrescriptionDetailScreen() {
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.primary} />}
     >
       <OfflineBanner offline={offline} updatedAt={updatedAt} />
+      {/* Any other failed refresh: what's below is the last copy. */}
+      <RefreshErrorBanner error={error} show={!offline} />
 
       {/* The prescription as a whole, on navy; the medicines follow. */}
       <View style={styles.hero}>

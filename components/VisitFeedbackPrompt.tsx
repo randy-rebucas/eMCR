@@ -1,7 +1,6 @@
-import { useRef, useState } from 'react';
+import { useEffect, useRef, useState } from 'react';
 import {
   Alert,
-  Modal,
   ScrollView,
   StyleSheet,
   Text,
@@ -25,6 +24,7 @@ import {
   PendingFeedback,
   submitVisitFeedback,
 } from '@/lib/visitFeedback';
+import { LockableModal } from '@/components/LockableModal';
 import { Banner, Button, KeyboardAvoider } from '@/components/ui';
 import { softShadow } from '@/components/AppHeader';
 import { t as translate, useT } from '@/lib/i18n';
@@ -49,6 +49,8 @@ export function VisitFeedbackPrompt() {
   const [open, setOpen] = useState<PendingFeedback | null>(null);
   // The form's own close logic (busy / sent / unsaved checks), so Android Back goes through it too.
   const requestClose = useRef<(() => void) | null>(null);
+  // The sheet unmounts while App Lock is up; what was entered comes back with it.
+  const draft = useRef<FeedbackDraft>(EMPTY_DRAFT);
 
   const visit = (pending.data ?? []).find((v) => !isFeedbackPromptDismissed(v.visitId));
   if (!visit && !open) return null;
@@ -64,7 +66,10 @@ export function VisitFeedbackPrompt() {
         <View style={[styles.card, styles.row]}>
           <TouchableOpacity
             style={[styles.row, styles.flex]}
-            onPress={() => setOpen(visit)}
+            onPress={() => {
+              draft.current = EMPTY_DRAFT;
+              setOpen(visit);
+            }}
             accessibilityRole="button"
             accessibilityLabel={t('patient.feedback.cardA11y', { visit: visitLine(visit) })}
           >
@@ -88,7 +93,7 @@ export function VisitFeedbackPrompt() {
         </View>
       ) : null}
 
-      <Modal
+      <LockableModal
         visible={!!open}
         animationType="slide"
         presentationStyle="pageSheet"
@@ -97,9 +102,13 @@ export function VisitFeedbackPrompt() {
         {open ? (
           <FeedbackForm
             visit={open}
+            draftRef={draft}
             requestCloseRef={requestClose}
             // Hide the card the moment the server accepts it, however the sheet is closed after.
-            onSent={() => hide(open.visitId)}
+            onSent={() => {
+              draft.current = { ...draft.current, done: true };
+              hide(open.visitId);
+            }}
             onClose={(answered) => {
               if (answered) {
                 hide(open.visitId);
@@ -109,29 +118,43 @@ export function VisitFeedbackPrompt() {
             }}
           />
         ) : null}
-      </Modal>
+      </LockableModal>
     </>
   );
 }
 
+interface FeedbackDraft {
+  answers: Partial<FeedbackAnswers>;
+  comments: string;
+  /** Already sent. */
+  done: boolean;
+}
+
+const EMPTY_DRAFT: FeedbackDraft = { answers: {}, comments: '', done: false };
+
 function FeedbackForm({
   visit,
+  draftRef,
   onClose,
   onSent,
   requestCloseRef,
 }: {
   visit: PendingFeedback;
+  draftRef: { current: FeedbackDraft };
   onClose: (answered: boolean) => void;
   onSent: () => void;
   requestCloseRef: { current: (() => void) | null };
 }) {
   const t = useT();
-  const [answers, setAnswers] = useState<Partial<FeedbackAnswers>>({});
-  const [comments, setComments] = useState('');
+  const [answers, setAnswers] = useState(draftRef.current.answers);
+  const [comments, setComments] = useState(draftRef.current.comments);
   const [sending, setSending] = useState(false);
   const [error, setError] = useState<string | null>(null);
-  const [done, setDone] = useState(false);
+  const [done, setDone] = useState(draftRef.current.done);
   const sendingRef = useRef(false);
+  useEffect(() => {
+    draftRef.current = { answers, comments, done: done || draftRef.current.done };
+  }, [draftRef, answers, comments, done]);
 
   const dirty = Object.values(answers).some((v) => v !== undefined) || comments.trim() !== '';
 

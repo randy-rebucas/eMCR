@@ -43,7 +43,7 @@ export default function WaitlistScreen() {
   const filled = entries.filter((e) => e.status === 'filled');
   const lapsed = waiting.filter((e) => e.lapsed).length;
   // Leaving is a server change: not from a saved copy.
-  const needsServer = offline || stale;
+  const needsServer = !!offline || stale;
 
   function confirmLeave(entry: WaitlistEntry) {
     Alert.alert(
