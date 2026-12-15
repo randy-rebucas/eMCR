@@ -1,5 +1,5 @@
-import { useCallback, useEffect, useRef, useState } from 'react';
-import { AppState, Modal, Platform, StyleSheet, Text, View } from 'react-native';
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from 'react';
+import { AppState, BackHandler, Keyboard, Platform, StyleSheet, Text, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import * as ScreenCapture from 'expo-screen-capture';
 import { useAuth } from '@/lib/auth';
@@ -9,6 +9,7 @@ import {
   getAppLockEnabled,
   launchLockPending,
   LOCK_AFTER_MS,
+  setAppLocked,
   takeLaunchLock,
   takeLockDeferral,
 } from '@/lib/appLock';
@@ -28,7 +29,9 @@ const CAPTURE_KEY = 'patient-records';
  * - with App Lock on, the app asks for the fingerprint, face or screen lock on launch and after
  *   `LOCK_AFTER_MS` in the background. On launch the lock is up from the first render: the
  *   setting is read before the first screen (root layout), and while it is still unknown an
- *   opaque cover hides the records.
+ *   opaque cover hides the records. The unlock controls are drawn on that cover, in the app's own
+ *   view tree: iOS won't present a second modal over an open one, so a lock shown as a modal could
+ *   fail to appear. Open modals close while locked (components/LockableModal.tsx).
  */
 export function PrivacyGuard() {
   const { signOut } = useAuth();
@@ -40,6 +43,21 @@ export function PrivacyGuard() {
   const [busy, setBusy] = useState(false);
   const [message, setMessage] = useState<string | null>(null);
   const backgroundedAt = useRef<number | null>(null);
+  const covered = locked || checking;
+
+  // Before the frame is drawn, so an open modal goes as the cover comes up.
+  useLayoutEffect(() => {
+    setAppLocked(covered);
+    return () => setAppLocked(false);
+  }, [covered]);
+
+  // The keyboard and Android's Back button would still reach the screen underneath.
+  useEffect(() => {
+    if (!covered) return;
+    Keyboard.dismiss();
+    const subscription = BackHandler.addEventListener('hardwareBackPress', () => true);
+    return () => subscription.remove();
+  }, [covered]);
 
   useEffect(() => {
     ScreenCapture.preventScreenCaptureAsync(CAPTURE_KEY).catch(() => {});
@@ -90,12 +108,10 @@ export function PrivacyGuard() {
     unlock();
   }, [locked, unlock]);
 
+  if (!covered) return null;
   return (
-    <>
-      {/* Opaque cover in the app's own view tree: up on the same frame as the screens, before the
-          native modal has presented. */}
-      {locked || checking ? <View style={styles.cover} pointerEvents="auto" /> : null}
-      <Modal visible={locked} animationType="none" presentationStyle="fullScreen" onRequestClose={() => {}}>
+    <View style={styles.cover} pointerEvents="auto" accessibilityViewIsModal>
+      {locked ? (
         <SafeAreaView style={styles.root}>
           <View style={styles.body}>
             <BrandLogo size="lg" />
@@ -114,8 +130,8 @@ export function PrivacyGuard() {
             <Button title={t('common.signOut')} variant="secondary" onPress={() => signOut().catch(() => {})} disabled={busy} />
           </View>
         </SafeAreaView>
-      </Modal>
-    </>
+      ) : null}
+    </View>
   );
 }
 

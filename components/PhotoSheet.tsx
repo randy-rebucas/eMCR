@@ -1,8 +1,9 @@
-import { Modal, Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { colors, radius, spacing } from '@/lib/theme';
 import { useT } from '@/lib/i18n';
+import { LockableModal } from './LockableModal';
 import { IconName } from './ui';
 import type { PhotoSource } from '@/lib/avatar';
 
@@ -26,7 +27,7 @@ export function PhotoSheet({
   const t = useT();
   const insets = useSafeAreaInsets();
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <LockableModal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose} accessibilityRole="button" accessibilityLabel={t('common.cancel')} />
       <View style={[styles.sheet, { paddingBottom: insets.bottom + spacing.md }]} accessibilityViewIsModal>
         <Text style={styles.title} accessibilityRole="header">
@@ -39,7 +40,7 @@ export function PhotoSheet({
           <Text style={styles.cancelText}>{t('common.cancel')}</Text>
         </TouchableOpacity>
       </View>
-    </Modal>
+    </LockableModal>
   );
 }
 

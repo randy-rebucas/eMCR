@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { apiFetch, ApiError, apiRequest, errorMessage, getActiveProfileId } from './api';
+import { apiFetch, ApiError, apiRequest, errorMessage, getActiveProfileId, OfflineReason, offlineReason } from './api';
 import { RefreshTopic, useRefreshOn } from './events';
 import {
   offlineCacheEpoch,
@@ -21,16 +21,20 @@ interface Options {
   refreshOn?: RefreshTopic[];
   /**
    * Keep an encrypted copy of the last response on the device (per family profile) and show it
-   * straight away on the next visit, then refetch. When the network is down the copy stays on
-   * screen with `offline: true` and `updatedAt` = when it was saved. Only for GET endpoints.
+   * straight away on the next visit, then refetch. When the network or the server is down the
+   * copy stays on screen with `offline` saying which, and `updatedAt` = when it was saved. Only
+   * for GET endpoints.
    */
   offline?: boolean;
 }
 
-/** True for the api layer's "couldn't reach the server" (no connection, timeout). */
-export function isNetworkError(err: unknown): boolean {
-  return err instanceof ApiError && err.code === 'NETWORK';
-}
+export { isNetworkError } from './api';
+
+/**
+ * Whether what is on screen is an older copy because the last load got no answer: 'offline' (no
+ * connection), 'unavailable' (the server can't answer right now, e.g. maintenance) or false.
+ */
+export type OfflineState = OfflineReason | false;
 
 export function useApiData<T>(path: string | null, options: Options = {}) {
   const { envelope = false, refreshOn, offline: keepOffline = false } = options;
@@ -42,8 +46,8 @@ export function useApiData<T>(path: string | null, options: Options = {}) {
   const [errorStatus, setErrorStatus] = useState<number | null>(null);
   /** When `data` last loaded successfully (epoch ms), so a failed poll can say how old it is. */
   const [updatedAt, setUpdatedAt] = useState<number | null>(null);
-  /** The last load couldn't reach the server, and `data` is an older copy. */
-  const [offline, setOffline] = useState(false);
+  /** The last load got no answer, and `data` is an older copy. */
+  const [offline, setOffline] = useState<OfflineState>(false);
   /** `data` is the saved offline copy; the server hasn't confirmed it yet this visit. */
   const [stale, setStale] = useState(false);
   const inFlight = useRef(0);
@@ -55,6 +59,21 @@ export function useApiData<T>(path: string | null, options: Options = {}) {
   /** The path whose data the server has returned this visit (a saved copy never replaces it). */
   const loadedPath = useRef<string | null>(null);
   const fromCache = useRef(false);
+
+  // Another path is another record: nothing of the previous one stays on screen, not even when the
+  // new one fails to load. Reset while rendering, so no frame shows the old data under the new path.
+  const [shownPath, setShownPath] = useState(path);
+  if (shownPath !== path) {
+    setShownPath(path);
+    setData(null);
+    setLoading(path !== null);
+    setRefreshing(false);
+    setError(null);
+    setErrorStatus(null);
+    setUpdatedAt(null);
+    setOffline(false);
+    setStale(false);
+  }
 
   useEffect(() => {
     mounted.current = true;
@@ -75,7 +94,7 @@ export function useApiData<T>(path: string | null, options: Options = {}) {
       // Read before the request: a response that lands after sign-out must not be saved.
       const cacheEpoch = offlineCacheEpoch();
       const sessionGen = sessionGeneration();
-      let outcome: 'pending' | 'ok' | 'network' | 'failed' = 'pending';
+      let outcome: 'pending' | 'ok' | 'failed' | OfflineReason = 'pending';
       if (mode === 'initial') setLoading(true);
       if (mode === 'refresh') setRefreshing(true);
       if (mode !== 'silent') {
@@ -83,23 +102,27 @@ export function useApiData<T>(path: string | null, options: Options = {}) {
         setErrorStatus(null);
       }
 
-      // Stale-while-revalidate: show the saved copy while the request runs (or after it failed offline).
+      // Stale-while-revalidate: show the saved copy while the request runs (or after it got no answer).
       if (cacheKey && mode === 'initial' && loadedPath.current !== path) {
         readOffline<T>(cacheKey).then((hit) => {
-          if (!hit || !isLatest() || outcome === 'ok' || outcome === 'failed' || loadedPath.current === path) return;
+          if (!hit || hit.data === null || !isLatest() || outcome === 'ok' || outcome === 'failed' || loadedPath.current === path) return;
           fromCache.current = true;
           setData(hit.data);
           setUpdatedAt(hit.savedAt);
           setStale(true);
           setLoading(false);
-          if (outcome === 'network') setOffline(true);
+          if (outcome !== 'pending') setOffline(outcome);
         });
       }
 
       try {
         const result = envelope ? await apiFetch<T>(path) : await apiRequest<T>(path);
         outcome = 'ok';
-        if (cacheKey && sessionGen === sessionGeneration()) writeOffline(cacheKey, result, cacheEpoch);
+        if (cacheKey && sessionGen === sessionGeneration()) {
+          // Nothing there (e.g. no longer in the queue): drop the copy, never save a null over it.
+          if (result === null || result === undefined) removeOffline(cacheKey);
+          else writeOffline(cacheKey, result, cacheEpoch);
+        }
         if (!isLatest()) return;
         loadedPath.current = path;
         fromCache.current = false;
@@ -110,10 +133,10 @@ export function useApiData<T>(path: string | null, options: Options = {}) {
         setOffline(false);
         setStale(false);
       } catch (err) {
-        const network = isNetworkError(err);
-        outcome = network ? 'network' : 'failed';
+        const unanswered = offlineReason(err);
+        outcome = unanswered ?? 'failed';
         // Signed out, no access, or gone: the saved copy must not be shown again.
-        const drop = !network && err instanceof ApiError && shouldDropCacheOnStatus(err.status, err.code);
+        const drop = !unanswered && err instanceof ApiError && shouldDropCacheOnStatus(err.status, err.code);
         if (cacheKey && drop) removeOffline(cacheKey);
         if (!isLatest()) return;
         if (drop && fromCache.current) {
@@ -122,7 +145,7 @@ export function useApiData<T>(path: string | null, options: Options = {}) {
           setUpdatedAt(null);
           setStale(false);
         }
-        setOffline(network && (dataRef.current !== null || fromCache.current));
+        setOffline(dataRef.current !== null || fromCache.current ? (unanswered ?? false) : false);
         setError(errorMessage(err, t('common.failedToLoad')));
         setErrorStatus(err instanceof ApiError ? err.status : null);
       } finally {
@@ -138,6 +161,10 @@ export function useApiData<T>(path: string | null, options: Options = {}) {
   );
 
   useEffect(() => {
+    // A request for the previous path still running must not land under this one (or under none).
+    sequence.current++;
+    loadedPath.current = null;
+    fromCache.current = false;
     load();
   }, [load]);
 

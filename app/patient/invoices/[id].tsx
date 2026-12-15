@@ -10,7 +10,7 @@ import { InvoiceDetailEnvelope } from '@/lib/types';
 import { formatDate, formatMoney, humanize } from '@/lib/format';
 import { amountPaid, balanceOf, invoiceLook } from '@/lib/invoices';
 import { colors, radius, spacing } from '@/lib/theme';
-import { Banner, Button, IconName, LoadingView, useBottomPadding } from '@/components/ui';
+import { Banner, Button, IconName, LoadingView, RefreshErrorBanner, useBottomPadding } from '@/components/ui';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { ErrorState } from '@/components/ErrorState';
 import { isUnavailable, UnavailableView } from '@/components/StateView';
@@ -86,7 +86,7 @@ export default function InvoiceDetailScreen() {
   const balance = settled ? 0 : Math.max(0, data.summary?.balance ?? balanceOf(invoice));
   const look = invoiceLook(invoice);
   // A saved copy: the pay options weren't asked for, and the balance may be out of date.
-  const needsServer = offline || stale;
+  const needsServer = !!offline || stale;
   const canPayOnline = balance > 0 && !needsServer && !!offer?.offered;
   const payNote =
     balance <= 0
@@ -112,6 +112,8 @@ export default function InvoiceDetailScreen() {
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.primary} />}
     >
       <OfflineBanner offline={offline} updatedAt={updatedAt} />
+      {/* Any other failed refresh: what's below is the last copy. */}
+      <RefreshErrorBanner error={error} show={!offline} />
 
       {/* What's owed on this bill and how to pay it: solid navy. */}
       <View style={styles.hero}>

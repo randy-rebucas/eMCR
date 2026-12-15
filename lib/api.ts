@@ -250,14 +250,52 @@ const EXPIRY_SKEW_MS = 60_000;
  */
 const REQUEST_TIMEOUT_MS = 20_000;
 
-/** `fetch` that rejects (with an AbortError) after `timeoutMs`. */
-async function fetchWithTimeout(url: string, init: RequestInit, timeoutMs = REQUEST_TIMEOUT_MS): Promise<Response> {
+/** What came back: the status, and the JSON body unless it was empty, not JSON or cut off. */
+interface JsonResponse {
+  ok: boolean;
+  status: number;
+  /** Null when there is no readable body. */
+  json: unknown;
+}
+
+/**
+ * `fetch` plus reading the JSON body, never left hanging. SDK 58's fetch resolves as soon as the
+ * headers arrive and has no native timeout, so a connection that dies after them would leave the
+ * body read pending for good. `timeoutMs` covers the wait for the headers, then starts again for
+ * the body. Rejects when no answer came in time; an answer whose body didn't arrive has `json` null.
+ */
+async function fetchJson(url: string, init: RequestInit, timeoutMs = REQUEST_TIMEOUT_MS): Promise<JsonResponse> {
   const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeoutMs);
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  // Raced against, not only aborted: the wait ends on time even if the native side ignores the abort.
+  const limit = <T>(work: Promise<T>): Promise<T> => {
+    clearTimeout(timer);
+    return Promise.race([
+      work,
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => {
+          reject(new Error('Request timed out'));
+          controller.abort();
+        }, timeoutMs);
+      }),
+    ]);
+  };
   try {
-    return await fetch(url, { ...init, signal: controller.signal });
+    const response = await limit(fetch(url, { ...init, signal: controller.signal }));
+    const { ok, status } = response;
+    const json = status === 204 ? null : await limit(readJson(response)).catch(() => null);
+    return { ok, status, json };
   } finally {
     clearTimeout(timer);
+  }
+}
+
+async function readJson(response: Response): Promise<unknown> {
+  try {
+    return await response.json();
+  } catch {
+    // Non-JSON response (e.g. a proxy error page) or the connection dropped mid-body.
+    return null;
   }
 }
 
@@ -385,11 +423,13 @@ function refreshSession(): Promise<RefreshOutcome> {
 async function performRefresh(): Promise<RefreshOutcome> {
   const generation = sessionGeneration();
   const session = await getSession();
-  if (!session?.refreshToken) return { outcome: 'expired' };
+  // Signed out just before this ran: nothing expired.
+  if (!session) return { outcome: 'superseded' };
+  if (!session.refreshToken) return { outcome: 'expired' };
 
-  let response: Response;
+  let response: JsonResponse;
   try {
-    response = await fetchWithTimeout(`${API_BASE_URL}${AUTH_ENDPOINTS.refresh}`, {
+    response = await fetchJson(`${API_BASE_URL}${AUTH_ENDPOINTS.refresh}`, {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ refreshToken: session.refreshToken }),
@@ -398,7 +438,7 @@ async function performRefresh(): Promise<RefreshOutcome> {
     return { outcome: 'unavailable' };
   }
 
-  const json = (await readJson(response)) as
+  const json = response.json as
     | (Partial<TokenPair> & { success?: boolean; code?: string; error?: string })
     | null;
 
@@ -435,7 +475,7 @@ function isExpiringSoon(session: StoredSession): boolean {
  */
 export async function getAccessToken(options: { inSessionHold?: boolean } = {}): Promise<string> {
   let session = await getSession();
-  if (!session) return expireSession();
+  if (!session) return signedOut();
   if (session.refreshToken && isExpiringSoon(session) && sessionHeld() && !options.inSessionHold) {
     // A password change may be rotating the pair right now; its new tokens make this refresh moot.
     await waitForSessionHold();
@@ -448,16 +488,20 @@ export async function getAccessToken(options: { inSessionHold?: boolean } = {}):
     if (outcome === 'superseded') return currentTokenAfterSupersede();
     // 'unavailable': try the current token anyway; the server has the final word.
   }
-  return (await getSession())?.accessToken ?? expireSession();
+  return currentTokenAfterSupersede();
+}
+
+/** After a refresh: the stored session's token, or (signed out meanwhile) a quiet failure. */
+async function currentTokenAfterSupersede(): Promise<string> {
+  return (await getSession())?.accessToken ?? signedOut();
 }
 
 /**
- * After a refresh was superseded: the new session's token, or (signed out) a quiet failure.
- * Not `expireSession`: the user chose to sign out, so there is no "session expired" notice.
+ * A call with no session behind it. Not `expireSession`: a session that expires reports it when it
+ * is cleared, so by now the user signed out (or was already told), and a late call must not put
+ * "session expired" on the sign-in screen.
  */
-async function currentTokenAfterSupersede(): Promise<string> {
-  const current = await getSession();
-  if (current) return current.accessToken;
+function signedOut(): never {
   throw new ApiError(SESSION_EXPIRED_MESSAGE(), 401, 'SIGNED_OUT');
 }
 
@@ -469,7 +513,7 @@ export async function recoverFromUnauthorized(usedToken: string, options: { inSe
   // The 401 may be the password change revoking the old token: wait for its new pair.
   if (sessionHeld() && !options.inSessionHold) await waitForSessionHold();
   const current = await getSession();
-  if (!current) return expireSession();
+  if (!current) return signedOut();
   // Another request already refreshed while this one was in flight.
   if (current.accessToken !== usedToken) return current.accessToken;
 
@@ -477,19 +521,14 @@ export async function recoverFromUnauthorized(usedToken: string, options: { inSe
   if (outcome === 'expired') return expireSession(message);
   if (outcome === 'superseded') return currentTokenAfterSupersede();
   if (outcome === 'unavailable') throw new ApiError(NETWORK_MESSAGE(), 0, 'NETWORK');
-  const refreshed = await getSession();
-  return refreshed?.accessToken ?? expireSession();
+  return currentTokenAfterSupersede();
 }
 
 // ── Requests ─────────────────────────────────────────────────────────────────
 
-async function readJson(response: Response): Promise<unknown> {
-  try {
-    return await response.json();
-  } catch {
-    // Non-JSON response (e.g. 204, proxy error page).
-    return null;
-  }
+/** Statuses that mean the server can't answer right now (maintenance, a gateway): try again later. */
+function isServerUnavailable(status: number): boolean {
+  return status === 502 || status === 503 || status === 504;
 }
 
 /** The family profile a call is about: explicit `profileId`, else the active one (null = self). */
@@ -507,9 +546,9 @@ async function send(path: string, options: RequestOptions, token: string | null)
   if (payload !== undefined) headers['Content-Type'] = 'application/json';
   if (token) Object.assign(headers, authHeaders(token, profileFor(options)));
 
-  let response: Response;
+  let response: JsonResponse;
   try {
-    response = await fetchWithTimeout(
+    response = await fetchJson(
       `${API_BASE_URL}${path}`,
       { method, headers, body: payload !== undefined ? JSON.stringify(payload) : undefined },
       options.timeoutMs
@@ -518,8 +557,14 @@ async function send(path: string, options: RequestOptions, token: string | null)
     noteReachable(false);
     throw new ApiError(NETWORK_MESSAGE(), 0, 'NETWORK');
   }
-  noteReachable(true);
-  return { response, json: (await readJson(response)) as Record<string, unknown> | null };
+  // The answer arrived but its body didn't (the connection dropped after the headers): the same as
+  // no answer. Never a success with nothing in it, which screens would show (and save) as "no record".
+  if (response.ok && response.status !== 204 && response.json === null) {
+    noteReachable(false);
+    throw new ApiError(NETWORK_MESSAGE(), 0, 'NETWORK');
+  }
+  noteReachable(!isServerUnavailable(response.status));
+  return { response, json: response.json as Record<string, unknown> | null };
 }
 
 /**
@@ -564,7 +609,9 @@ export async function apiFetch<E = unknown>(path: string, options: RequestOption
   }
 
   if (!response.ok || json?.success === false) {
-    const message = typeof json?.error === 'string' && json.error.trim() ? json.error : fallbackMessage(response.status);
+    // Maintenance: the app's own text, in the app's language (the server's is English only).
+    const ownText = json?.code !== 'MAINTENANCE' && typeof json?.error === 'string' && json.error.trim() ? json.error : null;
+    const message = ownText ?? fallbackMessage(response.status);
     throw new ApiError(message, response.status, typeof json?.code === 'string' ? json.code : undefined, json);
   }
 
@@ -589,6 +636,23 @@ function fallbackMessage(status: number): string {
 export async function apiRequest<T>(path: string, options: RequestOptions = {}): Promise<T> {
   const json = await apiFetch<Record<string, unknown> | null>(path, options);
   return (json && 'data' in json ? json.data : json) as T;
+}
+
+/** True for the api layer's "couldn't reach the server" (no connection, timeout, answer cut off). */
+export function isNetworkError(err: unknown): boolean {
+  return err instanceof ApiError && err.code === 'NETWORK';
+}
+
+/**
+ * Why a load failed, when nothing is wrong with the record itself and a saved copy may stand in:
+ * 'offline' (no connection) or 'unavailable' (502/503/504, e.g. planned maintenance). Null for any
+ * other failure.
+ */
+export type OfflineReason = 'offline' | 'unavailable';
+
+export function offlineReason(err: unknown): OfflineReason | null {
+  if (isNetworkError(err)) return 'offline';
+  return err instanceof ApiError && isServerUnavailable(err.status) ? 'unavailable' : null;
 }
 
 /** Message to show for any error thrown by the api layer. */

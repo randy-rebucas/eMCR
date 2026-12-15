@@ -6,7 +6,7 @@ import { LabResult } from '@/lib/types';
 import { formatDate, humanize } from '@/lib/format';
 import { analyteLabel, displayValue, Flag, flagOf, isReady, rangeOf, summarize } from '@/lib/labResults';
 import { colors, radius, spacing } from '@/lib/theme';
-import { Button, IconName, LoadingView, useBottomPadding } from '@/components/ui';
+import { Button, IconName, LoadingView, RefreshErrorBanner, useBottomPadding } from '@/components/ui';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { ErrorState } from '@/components/ErrorState';
 import { isUnavailable, UnavailableView } from '@/components/StateView';
@@ -84,6 +84,8 @@ export default function LabResultDetailScreen() {
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.primary} />}
     >
       <OfflineBanner offline={offline} updatedAt={updatedAt} />
+      {/* Any other failed refresh: what's below is the last copy. */}
+      <RefreshErrorBanner error={error} show={!offline} />
 
       {/* The test and what it says, on navy: the one thing this screen is for. */}
       <View style={styles.hero}>

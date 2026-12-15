@@ -1,14 +1,16 @@
 // First, so the native splash is held before anything else can render.
 import { hideLaunchSplash, markLaunchRootReady, markLaunchRouteReady } from '@/lib/launchSplash';
-import { useEffect, useRef, useState } from 'react';
-import { Text, StyleSheet } from 'react-native';
+import { type ReactNode, useEffect, useRef, useState } from 'react';
+import { StyleSheet, Text, View } from 'react-native';
 import { router, Stack, usePathname, type ErrorBoundaryProps } from 'expo-router';
 import { StatusBar } from 'expo-status-bar';
 import { SafeAreaProvider } from 'react-native-safe-area-context';
 import { setPasswordChangeRequiredHandler } from '@/lib/api';
 import { AuthProvider, useAuth } from '@/lib/auth';
 import { getCredentialStep, setCredentialStep } from '@/lib/emcr';
-import { loadAppLockSetting } from '@/lib/appLock';
+import { loadAppLockSetting, useAppLocked } from '@/lib/appLock';
+import { clearDocumentCache } from '@/lib/documents';
+import { prepareInstall } from '@/lib/install';
 import { initI18n, useT } from '@/lib/i18n';
 import { colors, spacing } from '@/lib/theme';
 import { PrivacyGuard } from '@/components/PrivacyGuard';
@@ -22,7 +24,12 @@ export default function RootLayout() {
   // splash stays up meanwhile (lib/launchSplash.ts), so this null is never seen.
   const [ready, setReady] = useState(false);
   useEffect(() => {
-    Promise.all([initI18n(), loadAppLockSetting()]).finally(() => setReady(true));
+    // A document opened last time may still be here, unencrypted (Android keeps it for the viewer).
+    clearDocumentCache();
+    // First: after a reinstall on iOS, what the previous install left in the keychain goes.
+    prepareInstall()
+      .then(() => Promise.all([initI18n(), loadAppLockSetting()]))
+      .finally(() => setReady(true));
   }, []);
 
   if (!ready) return null;
@@ -33,12 +40,14 @@ export default function RootLayout() {
         {/* The app is always light (app.json userInterfaceStyle), so its status bar icons are always
             dark; "auto" turned them white on light screens when the phone was in dark mode. */}
         <StatusBar style="dark" />
-        <Stack screenOptions={{ headerShown: false }}>
-          <Stack.Screen name="index" />
-          <Stack.Screen name="(auth)" />
-          <Stack.Screen name="patient" />
-          <Stack.Screen name="+not-found" />
-        </Stack>
+        <LockedAway>
+          <Stack screenOptions={{ headerShown: false }}>
+            <Stack.Screen name="index" />
+            <Stack.Screen name="(auth)" />
+            <Stack.Screen name="patient" />
+            <Stack.Screen name="+not-found" />
+          </Stack>
+        </LockedAway>
         <LaunchSplashRelease />
         <SignedInPrivacy />
         <PasswordChangePrompt />
@@ -46,6 +55,16 @@ export default function RootLayout() {
         <UpdateGate />
       </AuthProvider>
     </SafeAreaProvider>
+  );
+}
+
+/** While App Lock covers the app, screen readers skip the records underneath it. */
+function LockedAway({ children }: { children: ReactNode }) {
+  const locked = useAppLocked();
+  return (
+    <View style={styles.fill} accessibilityElementsHidden={locked} importantForAccessibility={locked ? 'no-hide-descendants' : 'auto'}>
+      {children}
+    </View>
   );
 }
 
@@ -94,6 +113,7 @@ export function ErrorBoundary({ error, retry }: ErrorBoundaryProps) {
 }
 
 const styles = StyleSheet.create({
+  fill: { flex: 1 },
   devError: { color: colors.danger, fontSize: 13, textAlign: 'center', marginTop: spacing.md },
 });
 

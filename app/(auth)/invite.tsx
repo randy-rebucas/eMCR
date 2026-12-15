@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { BackHandler, Modal, StyleSheet, Text, View } from 'react-native';
+import { BackHandler, StyleSheet, Text, View } from 'react-native';
 import { Redirect, router, useFocusEffect, useLocalSearchParams } from 'expo-router';
 import { useAuth } from '@/lib/auth';
 import { formatInviteCode, noteAccountCredentials, parseInviteCode, previewInvite, redeemInvite, sendInviteCode } from '@/lib/emcr';
 import { ApiError } from '@/lib/api';
 import type { EmcrInvitePreview } from '@/lib/types';
 import { colors, spacing } from '@/lib/theme';
+import { LockableModal } from '@/components/LockableModal';
 import { Banner, Button } from '@/components/ui';
 import {
   AuthFailure,
@@ -263,14 +264,14 @@ export default function InviteScreen() {
         <Text style={styles.muted}>{t('auth.invite.noInvite')}</Text>
         <TextLink title={t('auth.invite.signInWithPhone')} onPress={() => router.replace('/phone?purpose=signin')} disabled={submitting} />
       </View>
-      <Modal visible={scanning} animationType="slide" onRequestClose={() => setScanning(false)}>
+      <LockableModal visible={scanning} animationType="slide" onRequestClose={() => setScanning(false)}>
         <QrScanner
           onScanned={onScanned}
           onCancel={() => setScanning(false)}
           prompt={t('auth.invite.qrPrompt')}
           purpose={t('auth.invite.qrPurpose')}
         />
-      </Modal>
+      </LockableModal>
     </AuthScreen>
   );
 }

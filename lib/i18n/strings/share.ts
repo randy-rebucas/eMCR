@@ -16,6 +16,9 @@ export default defineStrings({
     shareFailedTitle: 'Couldn’t open sharing',
     shareFailedText: 'Try again, or revoke this link if you no longer need it.',
     createFailed: 'Couldn’t create the link. Check your connection and try again.',
+    // The answer was lost, so a link may exist that the patient never got.
+    createUnsure:
+      'The connection dropped, so we can’t tell if the link was made. Check the list below once you’re online: if a new link is there, revoke it, then create another.',
     revokeTitle: 'Revoke this link?',
     revokeNamed: '“{label}” will no longer be able to open the health summary. This can’t be undone.',
     revokeAnyone: 'Anyone with the link will no longer be able to open the health summary. This can’t be undone.',
@@ -75,6 +78,8 @@ export default defineStrings({
     shareFailedTitle: 'Hindi mabuksan ang pag-share',
     shareFailedText: 'Subukan ulit, o bawiin ang link na ito kung hindi mo na ito kailangan.',
     createFailed: 'Hindi magawa ang link. Tingnan ang internet connection mo at subukan ulit.',
+    createUnsure:
+      'Naputol ang connection kaya hindi namin alam kung nagawa ang link. Tingnan ang listahan sa ibaba kapag online ka na: kung may bagong link doon, bawiin ito, saka gumawa ng bago.',
     revokeTitle: 'Bawiin ang link na ito?',
     revokeNamed: 'Hindi na mabubuksan ni “{label}” ang health summary. Hindi na ito maibabalik.',
     revokeAnyone: 'Hindi na mabubuksan ng sinumang may link ang health summary. Hindi na ito maibabalik.',

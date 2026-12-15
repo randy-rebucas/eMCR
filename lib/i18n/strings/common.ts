@@ -120,6 +120,9 @@ export default defineStrings({
     'offline.yourRecords': 'your records',
     'offline.banner': 'Offline. Showing {subject}. Pull down to try again.',
     'offline.bannerWhen': 'Offline. Showing {subject} from {when}. Pull down to try again.',
+    // The server can't answer right now (502/503/504, e.g. planned maintenance).
+    'offline.unavailable': "Can't update right now. Showing {subject}. Please try again in a few minutes.",
+    'offline.unavailableWhen': "Can't update right now. Showing {subject} from {when}. Please try again in a few minutes.",
     // Refresh failed while older data stays on screen (pull-to-refresh, background poll).
     'refreshFailed': "Couldn't refresh. {error}",
     // Leaving a form with unsaved input (feedback sheet, booking form).
@@ -280,6 +283,9 @@ export default defineStrings({
     'offline.yourRecords': 'records mo',
     'offline.banner': 'Offline. Ipinapakita ang {subject}. Hilahin pababa para subukan ulit.',
     'offline.bannerWhen': 'Offline. Ipinapakita ang {subject} (naka-save noong {when}). Hilahin pababa para subukan ulit.',
+    'offline.unavailable': 'Hindi ma-update ngayon. Ipinapakita ang {subject}. Pakisubukan ulit pagkalipas ng ilang minuto.',
+    'offline.unavailableWhen':
+      'Hindi ma-update ngayon. Ipinapakita ang {subject} (naka-save noong {when}). Pakisubukan ulit pagkalipas ng ilang minuto.',
     'refreshFailed': 'Hindi ma-refresh. {error}',
     'discard.title': 'Itapon ang mga pagbabago?',
     'discard.body': 'Hindi mase-save ang mga inilagay mo.',

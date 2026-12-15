@@ -1,5 +1,5 @@
 import { useRef, useState } from 'react';
-import { ActivityIndicator, Modal, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { ActivityIndicator, ScrollView, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { SafeAreaView } from 'react-native-safe-area-context';
 import { router } from 'expo-router';
 import { Ionicons } from '@expo/vector-icons';
@@ -10,6 +10,7 @@ import { formatDate } from '@/lib/format';
 import { useApiData } from '@/lib/useApiData';
 import { EmcrAccount, EmcrActivation } from '@/lib/types';
 import { colors, radius, spacing } from '@/lib/theme';
+import { LockableModal } from '@/components/LockableModal';
 import { Banner, Button, useBottomPadding } from '@/components/ui';
 import { AppHeader } from '@/components/AppHeader';
 import { IconField } from '@/components/auth';
@@ -183,14 +184,14 @@ export default function ActivateScreen() {
         </>
       )}
 
-      <Modal visible={scanning} animationType="slide" onRequestClose={() => setScanning(false)}>
+      <LockableModal visible={scanning} animationType="slide" onRequestClose={() => setScanning(false)}>
         <QrScanner
           onScanned={handleScanned}
           onCancel={() => setScanning(false)}
           prompt={t('activate.scanPrompt')}
           purpose={t('activate.scanPurpose')}
         />
-      </Modal>
+      </LockableModal>
     </ScrollView>
   );
 }

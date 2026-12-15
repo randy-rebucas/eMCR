@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from 'react';
 import { Platform } from 'react-native';
 import * as LocalAuthentication from 'expo-local-authentication';
 import { getAppLockEnabled as readAppLockEnabled, setAppLockEnabled } from './storage';
@@ -85,6 +86,28 @@ export async function setAppLock(enabled: boolean): Promise<UnlockResult> {
   await setAppLockEnabled(enabled);
   lockEnabledCache = enabled;
   return { ok: true };
+}
+
+/** Whether the lock (or its opaque cover at launch) is up. Set by components/PrivacyGuard.tsx. */
+let lockUp = false;
+const lockListeners = new Set<() => void>();
+
+export function setAppLocked(locked: boolean): void {
+  if (lockUp === locked) return;
+  lockUp = locked;
+  lockListeners.forEach((l) => l());
+}
+
+function subscribeLock(listener: () => void): () => void {
+  lockListeners.add(listener);
+  return () => {
+    lockListeners.delete(listener);
+  };
+}
+
+/** True while the lock covers the app: modals close and screen readers skip what is underneath. */
+export function useAppLocked(): boolean {
+  return useSyncExternalStore(subscribeLock, () => lockUp);
 }
 
 /** Until when coming back from the background doesn't lock (an in-app flow such as paying). */

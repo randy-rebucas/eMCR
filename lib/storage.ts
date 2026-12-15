@@ -52,15 +52,21 @@ export function sessionGeneration(): number {
   return generation;
 }
 
-export async function getSession(): Promise<StoredSession | null> {
-  if (cache !== undefined) return cache;
-
-  const [audience, accessToken, refreshToken, expiresAt] = await Promise.all([
-    SecureStore.getItemAsync(KEYS.audience),
+/** The session as stored, without taking it into use (`getSession` does that). */
+export async function readStoredSession(): Promise<StoredSession | null> {
+  const [accessToken, refreshToken, expiresAt] = await Promise.all([
     SecureStore.getItemAsync(KEYS.access),
     SecureStore.getItemAsync(KEYS.refresh),
     SecureStore.getItemAsync(KEYS.accessExpiresAt),
   ]);
+  if (!accessToken) return null;
+  return { accessToken, refreshToken, accessExpiresAt: expiresAt ? Number(expiresAt) || null : null };
+}
+
+export async function getSession(): Promise<StoredSession | null> {
+  if (cache !== undefined) return cache;
+
+  const [audience, loaded] = await Promise.all([SecureStore.getItemAsync(KEYS.audience), readStoredSession()]);
 
   // A leftover representative session can't be used against the patient API.
   if (audience && audience !== 'patient') {
@@ -68,12 +74,7 @@ export async function getSession(): Promise<StoredSession | null> {
     return null;
   }
 
-  if (accessToken) {
-    const loaded: StoredSession = {
-      accessToken,
-      refreshToken,
-      accessExpiresAt: expiresAt ? Number(expiresAt) || null : null,
-    };
+  if (loaded) {
     cache = loaded;
     await migrateKeychainClass(loaded);
     return cache;

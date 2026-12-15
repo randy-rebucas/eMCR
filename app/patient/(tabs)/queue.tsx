@@ -3,7 +3,6 @@ import {
   ActivityIndicator,
   Alert,
   AppState,
-  Modal,
   RefreshControl,
   ScrollView,
   StyleSheet,
@@ -19,6 +18,7 @@ import { useApiData } from '@/lib/useApiData';
 import { ApiError, apiRequest, errorMessage } from '@/lib/api';
 import { emitRefresh } from '@/lib/events';
 import { CheckInResult, QueueEntry } from '@/lib/types';
+import { LockableModal } from '@/components/LockableModal';
 import { QrScanner } from '@/components/QrScanner';
 import { clinicTodayYmd, clinicYmd, doctorName, formatTime } from '@/lib/format';
 import { colors, radius, spacing } from '@/lib/theme';
@@ -327,16 +327,16 @@ export default function QueueScreen() {
         )}
       </ScrollView>
 
-      <Modal visible={scanning} animationType="slide" onRequestClose={() => setScanning(false)}>
+      <LockableModal visible={scanning} animationType="slide" onRequestClose={() => setScanning(false)}>
         <QrScanner
           onScanned={checkIn}
           onCancel={() => setScanning(false)}
           prompt={t('queue.scanner.prompt')}
           purpose={t('queue.scanner.purpose')}
         />
-      </Modal>
+      </LockableModal>
 
-      <Modal visible={showQr && canShowQr} transparent animationType="fade" onRequestClose={() => setShowQr(false)}>
+      <LockableModal visible={showQr && canShowQr} transparent animationType="fade" onRequestClose={() => setShowQr(false)}>
         <View style={styles.backdrop}>
           <View style={styles.sheet}>
             <Text style={styles.sheetTitle} accessibilityRole="header">
@@ -350,7 +350,7 @@ export default function QueueScreen() {
             <Button title={t('common.done')} onPress={() => setShowQr(false)} style={styles.stretch} />
           </View>
         </View>
-      </Modal>
+      </LockableModal>
     </View>
   );
 }

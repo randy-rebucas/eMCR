@@ -37,7 +37,7 @@ export default defineStrings({
     'empty.title': 'No current medicines',
     'empty.text': 'Medicines on your current prescriptions will show up here.',
     footnote:
-      "Reminders don't show medicine names on your lock screen. They stop when a course ends or a prescription is no longer active. Always follow your doctor's instructions.",
+      "Reminders don't show medicine names on your lock screen. They stop when a course ends or a prescription is no longer active. Open eMCR every few days so they keep coming. Always follow your doctor's instructions.",
     lastDay: 'Last day today',
     until: 'Until {date}',
     remindersFor: 'Reminders for {name}',
@@ -78,6 +78,8 @@ export default defineStrings({
     'notify.channel': 'Medicine reminders',
     // Added to a repeating reminder for a course that ends: "Course ends Nov 20."
     'notify.courseUntil': 'Course ends {date}.',
+    // On the last reminder scheduled while the medicine goes on: opening the app schedules more.
+    'notify.openToContinue': 'Open eMCR to keep getting these reminders.',
   },
   fil: {
     title: 'Paalala sa Gamot',
@@ -111,7 +113,7 @@ export default defineStrings({
     'empty.title': 'Walang kasalukuyang gamot',
     'empty.text': 'Lalabas dito ang mga gamot sa kasalukuyang reseta mo.',
     footnote:
-      'Hindi ipinapakita ng mga paalala ang pangalan ng gamot sa lock screen mo. Titigil ang mga ito kapag tapos na ang gamutan o hindi na aktibo ang reseta. Laging sundin ang bilin ng doktor mo.',
+      'Hindi ipinapakita ng mga paalala ang pangalan ng gamot sa lock screen mo. Titigil ang mga ito kapag tapos na ang gamutan o hindi na aktibo ang reseta. Buksan ang eMCR kada ilang araw para tuloy-tuloy ang mga ito. Laging sundin ang bilin ng doktor mo.',
     lastDay: 'Huling araw ngayon',
     until: 'Hanggang {date}',
     remindersFor: 'Mga paalala para sa {name}',
@@ -149,5 +151,6 @@ export default defineStrings({
     'notify.bodyFor': 'Oras na ng gamot {whose}. I-tap para makita kung alin.',
     'notify.channel': 'Mga paalala sa gamot',
     'notify.courseUntil': 'Hanggang {date} ang gamutan.',
+    'notify.openToContinue': 'Buksan ang eMCR para tuloy-tuloy ang mga paalalang ito.',
   },
 });

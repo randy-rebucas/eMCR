@@ -1,8 +1,9 @@
-import { Modal, Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
+import { Pressable, StyleSheet, Text, TouchableOpacity, View } from 'react-native';
 import { useSafeAreaInsets } from 'react-native-safe-area-context';
 import { Ionicons } from '@expo/vector-icons';
 import { LANGUAGE_PREFERENCES, LanguagePreference, languageChoiceLabel, systemLanguage, useLanguage, useT } from '@/lib/i18n';
 import { colors, radius, spacing } from '@/lib/theme';
+import { LockableModal } from './LockableModal';
 
 /** "Filipino", or "Same as phone (English)" when following the phone. */
 export function useLanguageSummary(): string {
@@ -24,7 +25,7 @@ export function LanguagePicker({ visible, onClose }: { visible: boolean; onClose
   }
 
   return (
-    <Modal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
+    <LockableModal visible={visible} transparent animationType="fade" onRequestClose={onClose}>
       <Pressable style={styles.backdrop} onPress={onClose} accessibilityRole="button" accessibilityLabel={t('common.cancel')} />
       <View style={[styles.sheet, { paddingBottom: insets.bottom + spacing.md }]} accessibilityViewIsModal>
         <Text style={styles.title} accessibilityRole="header">
@@ -59,7 +60,7 @@ export function LanguagePicker({ visible, onClose }: { visible: boolean; onClose
           <Text style={styles.cancelText}>{t('common.cancel')}</Text>
         </TouchableOpacity>
       </View>
-    </Modal>
+    </LockableModal>
   );
 }
 

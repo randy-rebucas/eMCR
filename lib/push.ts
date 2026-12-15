@@ -1,11 +1,13 @@
 import { Platform } from 'react-native';
 import * as Device from 'expo-device';
 import Constants from 'expo-constants';
+import * as SecureStore from 'expo-secure-store';
 import { ApiError, apiRequest, AUTH_ENDPOINTS } from './api';
 import { RefreshTopic } from './events';
 import { t } from './i18n';
 import { Notifications } from './notifications';
-import { getOrCreateDeviceId } from './storage';
+import { serverSignOutsSettled } from './signOutQueue';
+import { getOrCreateDeviceId, getSession } from './storage';
 
 Notifications?.setNotificationHandler({
   handleNotification: async () => ({
@@ -30,6 +32,70 @@ export async function shouldAskForNotifications(): Promise<boolean> {
   return status === 'undetermined' && canAskAgain;
 }
 
+// ── Sign-out ─────────────────────────────────────────────────────────────────
+
+/** Set while this phone still has to be taken off push after a sign-out. */
+const UNREGISTER_PENDING_KEY = 'push_unregister_pending';
+/** Registering again waits for a running unregister, but no longer than this. */
+const UNREGISTER_WAIT_MS = 15_000;
+
+let unregistering: Promise<void> | null = null;
+/** A push token being fetched: an unregister runs after it, or the fetch would undo it. */
+let fetchingToken: Promise<unknown> | null = null;
+
+function startUnregister(): Promise<void> {
+  if (!unregistering) {
+    unregistering = (async () => {
+      if (!pushSupported() || !Notifications) return;
+      await fetchingToken?.catch(() => {});
+      // First, or expo-notifications would link a new device token to the same Expo push token.
+      await Notifications.setAutoServerRegistrationEnabledAsync(false);
+      await Notifications.unregisterForNotificationsAsync();
+      await SecureStore.deleteItemAsync(UNREGISTER_PENDING_KEY);
+    })().finally(() => {
+      unregistering = null;
+    });
+  }
+  return unregistering;
+}
+
+/** Waits for a running unregister, but not for ever. */
+function unregisterSettled(): Promise<void> {
+  const running = unregistering;
+  if (!running) return Promise.resolve();
+  return new Promise((resolve) => {
+    const timer = setTimeout(resolve, UNREGISTER_WAIT_MS);
+    running
+      .catch(() => {})
+      .finally(() => {
+        clearTimeout(timer);
+        resolve();
+      });
+  });
+}
+
+/**
+ * Sign-out: this phone's push token stops working, whether or not the server could be told, so the
+ * next person to hold the phone doesn't get the patient's alerts. Call once the session is cleared.
+ * Runs on in the background: Android asks Google to drop the token, which needs a connection, and
+ * `retryPushUnregister` tries again when that failed. Local reminders aren't push. Never rejects.
+ */
+export async function unregisterPush(): Promise<void> {
+  if (!pushSupported()) return;
+  await SecureStore.setItemAsync(UNREGISTER_PENDING_KEY, '1').catch(() => {});
+  startUnregister().catch(() => {});
+}
+
+/** Finish an earlier `unregisterPush`, while nobody is signed in. Never rejects. */
+export async function retryPushUnregister(): Promise<void> {
+  try {
+    if ((await SecureStore.getItemAsync(UNREGISTER_PENDING_KEY)) === null || (await getSession())) return;
+    await startUnregister();
+  } catch {
+    // Tried again later.
+  }
+}
+
 /**
  * Obtains an Expo push token when permission allows and registers this device
  * with the devices endpoint. With `prompt` (the default) it asks for permission
@@ -39,6 +105,11 @@ export async function shouldAskForNotifications(): Promise<boolean> {
  */
 export async function registerForPushNotifications({ prompt = true }: { prompt?: boolean } = {}): Promise<void> {
   if (!pushSupported() || !Notifications) return;
+
+  // Signed in again: what an earlier sign-out left to do must not undo this registration.
+  await Promise.all([serverSignOutsSettled(), unregisterSettled()]);
+  if (!(await getSession())) return;
+  await SecureStore.deleteItemAsync(UNREGISTER_PENDING_KEY).catch(() => {});
 
   if (Platform.OS === 'android') {
     await Notifications.setNotificationChannelAsync('default', {
@@ -55,12 +126,18 @@ export async function registerForPushNotifications({ prompt = true }: { prompt?:
   }
 
   const deviceId = await getOrCreateDeviceId();
+  // The permission prompt can stay up for long: signed out meanwhile, the phone stays unregistered.
+  if (!(await getSession())) return;
   let pushToken: string | undefined;
   if (finalStatus === 'granted') {
     const projectId = Constants.expoConfig?.extra?.eas?.projectId ?? Constants.easConfig?.projectId;
     try {
       // Throws without an EAS projectId (run `eas init`) or when the push service is unreachable.
-      pushToken = (await Notifications.getExpoPushTokenAsync(projectId ? { projectId } : undefined)).data;
+      const fetching = Notifications.getExpoPushTokenAsync(projectId ? { projectId } : undefined);
+      fetchingToken = fetching;
+      pushToken = (await fetching.finally(() => {
+        if (fetchingToken === fetching) fetchingToken = null;
+      })).data;
     } catch (error) {
       // Logged in release too: a release build without google-services.json (Android) or a push
       // entitlement (iOS) fails here, and staying silent hid that pushes never arrive.

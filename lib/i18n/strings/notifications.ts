@@ -10,6 +10,12 @@ export default defineStrings({
     'hero.settings': 'Settings',
     noneOfKind: 'None of these yet',
     showAll: 'Show all notifications',
+    // components/NotificationResponder.tsx: a tapped alert whose person's profile couldn't be opened.
+    'cantOpen.title': "Couldn't open this notification",
+    'cantOpen.unavailable':
+      "We couldn't check whose records it's about, so nothing was opened. Check your connection and try again in a few minutes.",
+    'cantOpen.unknown':
+      "It's about someone who isn't in your family list right now, so nothing was opened. Check Family under More, or try again.",
     // notification-settings.tsx (the rest of its words are patient.notifSettings.*)
     'settings.eyebrow': 'This phone',
     'settings.offNote': 'Turn notifications on above to choose which ones this phone shows.',
@@ -48,6 +54,11 @@ export default defineStrings({
   },
   fil: {
     offlineSubject: 'notifications mo',
+    'cantOpen.title': 'Hindi mabuksan ang notification na ito',
+    'cantOpen.unavailable':
+      'Hindi namin matiyak kung kaninong records ito, kaya walang binuksan. Tingnan ang internet connection mo at subukan ulit pagkalipas ng ilang minuto.',
+    'cantOpen.unknown':
+      'Tungkol ito sa taong wala ngayon sa family list mo, kaya walang binuksan. Tingnan ang Pamilya sa ilalim ng Iba pa, o subukan ulit.',
     'hero.unread': '{count} bago',
     'hero.caughtUp': 'Nabasa mo na lahat',
     'hero.latest': 'Pinakahuli {when}',

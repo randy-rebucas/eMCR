@@ -19,7 +19,7 @@ import { Appointment, PatientClinic } from '@/lib/types';
 import { doctorName, formatDate, formatTime } from '@/lib/format';
 import { colors, radius, spacing } from '@/lib/theme';
 import { isVideoVisit, openVideoCall, opensLabel, useJoinUrl } from '@/lib/teleconsult';
-import { Banner, Button, IconName, LoadingView, useBottomPadding } from '@/components/ui';
+import { Banner, Button, IconName, LoadingView, RefreshErrorBanner, useBottomPadding } from '@/components/ui';
 import { OfflineBanner } from '@/components/OfflineBanner';
 import { statusLabel } from '@/components/StatusBadge';
 import { countdown } from '@/components/AppointmentCard';
@@ -87,7 +87,7 @@ export default function AppointmentDetailScreen() {
   }, [opensAt, refresh]);
 
   // No Join from a saved copy, and none once the call has closed.
-  const joinUrl = useJoinUrl(data, offline || stale);
+  const joinUrl = useJoinUrl(data, !!offline || stale);
 
   if (loading) return <LoadingView />;
   // Gone, or another profile's record (often a push for a deleted record): Back, not Try Again.
@@ -110,7 +110,7 @@ export default function AppointmentDetailScreen() {
   const showWayThere = upcoming && !video && !!clinic;
   const next = nextStepLine(t, a, opens);
   // A saved copy can't be moved or cancelled: the server has to answer.
-  const needsServer = offline || stale;
+  const needsServer = !!offline || stale;
   const confirmed = a.status === 'confirmed' || a.status === 'scheduled' || a.status === 'completed';
 
   function confirmCancel() {
@@ -140,6 +140,8 @@ export default function AppointmentDetailScreen() {
       refreshControl={<RefreshControl refreshing={refreshing} onRefresh={refresh} tintColor={colors.primary} />}
     >
       <OfflineBanner offline={offline} updatedAt={updatedAt} />
+      {/* Any other failed refresh: what's below is the last copy. */}
+      <RefreshErrorBanner error={error} show={!offline} />
 
       {/* The appointment itself, as on the Appointments tab's next-appointment card: solid navy. */}
       <View style={styles.hero}>

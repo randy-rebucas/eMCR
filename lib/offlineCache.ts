@@ -39,7 +39,8 @@ const APP_VERSION = Constants.expoConfig?.version ?? '0';
 export function associatedData(cacheKey: string, appVersion = APP_VERSION): string {
   return `v${appVersion}|${cacheKey}`;
 }
-const DIR_NAME = 'offline-records';
+/** The folder in the app's cache directory. */
+export const OFFLINE_DIR_NAME = 'offline-records';
 const FILE_EXT = '.bin';
 
 export interface CachedEntry<T> {
@@ -220,7 +221,7 @@ export function offlineCacheEpoch(): number {
 }
 
 function cacheDir(): Directory {
-  return new Directory(Paths.cache, DIR_NAME);
+  return new Directory(Paths.cache, OFFLINE_DIR_NAME);
 }
 
 async function loadKey(create: boolean): Promise<Uint8Array | null> {
